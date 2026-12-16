@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "academic-research"
+version = "1.0.0"
+description = "MCP gateway for academic literature search: 13 sources, 56 backend tools, deterministic retrieval planning."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+keywords = ["mcp", "academic", "research", "openalex", "pubmed", "arxiv", "crossref", "semantic-scholar", "unpaywall"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "mcp>=1.28,<2",
+    "anyio>=4.5,<5",
+    "pydantic>=2.11,<3",
+]
+
+[project.scripts]
+academic-research = "academic_research.launcher:main"
+
+[tool.setuptools]
+# The repository root is the package directory, so the installed layout keeps
+# ROOT/config, ROOT/skills and ROOT/servers exactly where the gateway resolves them.
+packages = ["academic_research"]
+package-dir = { academic_research = "." }
+# Only the globs below ship. The working config, its backups, tests, docs and vendor/
+# must never enter a wheel.
+include-package-data = false
+
+[tool.setuptools.package-data]
+academic_research = [
+    "kimi.plugin.json",
+    "config/mcp.servers.template.json",
+    "locales/*.json",
+    "servers/*.py",
+    "skills/academic-research/SKILL.md",
+]

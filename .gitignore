@@ -1,0 +1,18 @@
+# Local credential-bearing config and its backups: never published.
+# The gateway falls back to config/mcp.servers.template.json when this file is absent.
+config/mcp.servers.json
+config/mcp.servers.json.bak-*
+secrets/
+
+# Vendored dependencies and build output.
+vendor/
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.npm-cache/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/

@@ -1,0 +1,136 @@
+# academic-research
+
+一个 MCP 网关，把 13 个学术检索源统一到一个入口：论文与作者检索、DOI 元数据、引文网络、数据集发现、合法开放获取全文，以及通用网络搜索。
+
+- 13 个后端、56 个后端工具，外加 2 个网关工具（`academic_route` 规划、`academic_status` 状态）
+- **零凭据即可安装启动**：安装包内不含任何 key 或邮箱
+- 纯 Python，**不需要 Node / npx / npm 缓存**
+- 缺少必填凭据的源会返回结构化的「未配置」结果（含申请入口与配置命令），而不是上游失败或空结果
+
+## 环境要求
+
+- Python `>=3.10`
+- 不需要 Node.js
+- 依赖（`mcp`、`anyio`、`pydantic`）由 pip 自动安装
+
+## 安装
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate   macOS/Linux: source .venv/bin/activate
+pip install academic-research
+```
+
+从源码安装：
+
+```bash
+pip install .
+```
+
+## 启动
+
+安装后可直接用控制台命令启动网关（stdio MCP 服务）：
+
+```bash
+academic-research
+```
+
+控制台命令不在 PATH 上时，用等价的模块形式：
+
+```bash
+python -m academic_research.launcher
+```
+
+MCP 客户端配置示例（把 `command` 指向 `academic-research`，`args` 留空）：
+
+```json
+{
+  "mcpServers": {
+    "academic-research": {
+      "command": "academic-research",
+      "args": [],
+      "env": { "PYTHONUTF8": "1" }
+    }
+  }
+}
+```
+
+## 零凭据启动
+
+安装包只携带**零凭据配置模板** `config/mcp.servers.template.json`。
+
+- 启动时若安装目录里存在 `config/mcp.servers.json`，优先使用它；
+- 否则自动回退到模板，因此**全新安装无需复制或改写任何配置文件即可启动**。
+- 13 个后端进程全部就绪；`academic_status` 会报告每个后端的状态、缺哪个凭据、申请入口，以及哪些工具可匿名使用。
+- 需要凭据但尚未配置的源不会让网关启动失败，也不会假装返回空结果。
+
+## 配置凭据（统一网页）
+
+任一「未配置」工具的返回体里都带 `apply_url` 与 `setup_command`，直接复制 `setup_command` 执行即可，它指向安装目录内的 `servers/academic_setup.py`：
+
+```bash
+python <安装目录>/academic_research/servers/academic_setup.py
+```
+
+可选参数：`--port N`、`--no-browser`（也可用环境变量 `ACADEMIC_SETUP_PORT`）。
+
+配置页的安全边界：
+
+- 只绑定回环地址 `127.0.0.1`，默认端口 8765；端口被占用时**报错退出，绝不静默换端口**
+- 一次性 token 鉴权，URL 里的 token 不写任何日志
+- 提交的值不回显，页面 `no-store`、`no-referrer`
+- 填完即关闭
+
+凭据写入用户级目录 `~/.academic-research/credentials.json`，**不在安装目录内**，因此升级或重装不会覆盖，也不会随包分发。保存后需要重启 MCP 连接器才生效。
+
+## 各源与申请入口
+
+| 源 | 凭据 | 是否必需 | 申请入口 |
+| --- | --- | --- | --- |
+| OpenAlex | `OPENALEX_API_KEY` | 选填（只影响速率） | https://help.openalex.org/api/authentication/ |
+| Semantic Scholar | `SEMANTIC_SCHOLAR_API_KEY` | 选填（只影响速率） | https://www.semanticscholar.org/product/api |
+| PubMed | `NCBI_API_KEY` | 选填（只影响速率） | https://account.ncbi.nlm.nih.gov/ |
+| arXiv | 无 | 不需要 | — |
+| Crossref | 无（联系邮箱只影响 polite pool） | 不需要 | — |
+| CORE | `CORE_API_KEY` | **必需** | https://core.ac.uk/services/api |
+| Europe PMC | 无 | 不需要 | — |
+| OpenAIRE | `OPENAIRE_REFRESH_TOKEN` | 选填 | https://graph.openaire.eu/docs/apis/authentication/ |
+| DataCite | 无 | 不需要 | — |
+| Unpaywall | 联系邮箱（`ACADEMIC_CONTACT_EMAIL` / `UNPAYWALL_EMAIL` / `OPENALEX_DEFAULT_EMAIL` 任一） | **必需** | https://unpaywall.org/products/api |
+| OpenCitations | `OPENCITATIONS_ACCESS_TOKEN` | 选填 | https://opencitations.net/accesstoken |
+| Tavily | `TAVILY_API_KEY` | **必需**（`tavily_search` / `tavily_extract` 可匿名） | https://tavily.com/ |
+| Serper | `SERPER_API_KEY` | **必需** | https://serper.dev/ |
+
+统一联系邮箱由配置页一次写入，适配器按 `ACADEMIC_CONTACT_EMAIL` → `UNPAYWALL_EMAIL` → `OPENALEX_DEFAULT_EMAIL` 顺序解析；它会随 User-Agent 发往全部后端主机，并作为 `email` 查询参数发往 Unpaywall、NCBI E-utilities 与 PMC。**本包不含任何硬编码默认邮箱。**
+
+## 路由门禁
+
+`academic_route` 离线产出确定性检索计划（意图、子目标、主备后端、停止条件），不发起任何上游请求。计划本身不是证据，最终答案必须来自真实工具返回。
+
+- 默认**不强制**：`ACADEMIC_ROUTE_ENFORCE=0`，可按需直接调用后端工具。
+- 设为 `ACADEMIC_ROUTE_ENFORCE=1` 后，每个后端工具都必须携带已注册的 `plan_id`，回退后端还需非空 `route_reason`；超出计划 `max_backends`（去重后端数）或服务端绑定的 `max_calls`（总调用数）的调用会在发往上游之前被拒绝。
+
+## 环境变量
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `ACADEMIC_MCP_CONFIG` | 自动选择工作配置或模板 | 指定配置文件路径 |
+| `ACADEMIC_GATEWAY_STARTUP_TIMEOUT` | `60` | 后端进程启动超时（秒） |
+| `ACADEMIC_GATEWAY_CALL_TIMEOUT` | `120` | 单次工具调用超时（秒） |
+| `ACADEMIC_ROUTE_ENFORCE` | `0` | 设为 `1` 开启 plan_id 门禁 |
+| `PYTHONUTF8` | — | 建议设为 `1`，避免 Windows 下的编码问题 |
+
+## 可选：`vendor/` 离线加速
+
+源码检出里可能带一个 `vendor/` 目录，用于在缺少 `mcp` / `pydantic` 时离线兜底。它**不是安装包的一部分，也不是运行时前提**；已通过 pip 安装依赖时完全不需要它。
+
+## 已知边界
+
+- macOS / Linux **未在真机上验证**，跨平台能力仅来自 pip wheel 的平台匹配；Windows 为实测平台。
+- Tavily 在无 key 时只有 `tavily_search` / `tavily_extract` 可用，其余工具会返回「未配置」；无 key 的匿名调用可能遇到上游按 IP 限流。
+- 路由门禁用于规范 Agent 的检索行为，**不防御恶意绕过**。
+- 网关保持多进程形态（每个后端一个子进程），未合并为单进程。
+
+## 许可证
+
+Apache-2.0，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。`servers/` 下的后端适配器是若干上游 MCP 服务的**行为移植**（请求/响应行为重写），未再分发上游源码；上游名称与许可证列在 NOTICE 中。

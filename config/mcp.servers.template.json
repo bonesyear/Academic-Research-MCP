@@ -1,0 +1,59 @@
+{
+  "mcpServers": {
+    "openalex": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/openalex_mcp_server.py"]
+    },
+    "semantic-scholar": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/semantic_scholar_mcp_server.py"]
+    },
+    "pubmed": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/pubmed_mcp_server.py"]
+    },
+    "arxiv": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/arxiv_mcp_server.py"]
+    },
+    "crossref": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/crossref_mcp_server.py"]
+    },
+    "core": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/core_mcp_server.py"]
+    },
+    "europepmc": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/europepmc_mcp_server.py"]
+    },
+    "openaire": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/openaire_mcp_server.py"],
+      "env": {
+        "OPENAIRE_TOKEN_CACHE": "__HOME__/.academic-research/openaire_token_cache.json"
+      }
+    },
+    "datacite": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/datacite_mcp_server.py"]
+    },
+    "unpaywall": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/unpaywall_mcp_server.py"]
+    },
+    "opencitations": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/opencitations_mcp_server.py"]
+    },
+    "tavily": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/tavily_mcp_server.py"]
+    },
+    "serper": {
+      "command": "__PYTHON__",
+      "args": ["__ROOT__/servers/serper_mcp_server.py"]
+    }
+  }
+}

@@ -1,0 +1,46 @@
+academic-research
+Copyright 2026 academic-research contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+---------------------------------------------------------------------------
+Third-party attribution
+---------------------------------------------------------------------------
+
+The Python backend adapters in `servers/` were written as behavior ports of the
+following MCP servers. No upstream source code is redistributed in this package;
+the ports re-implement the observable request/response behavior on top of this
+project's own HTTP transport.
+
+  @cyanheads/crossref-mcp-server 0.5.1
+    Copyright (c) cyanheads
+    Licensed under the Apache License, Version 2.0
+    https://www.apache.org/licenses/LICENSE-2.0
+
+  @cyanheads/pubmed-mcp-server 2.6.6
+    Copyright (c) cyanheads
+    Licensed under the Apache License, Version 2.0
+    https://www.apache.org/licenses/LICENSE-2.0
+
+  @fre4x/arxiv
+    Licensed under the MIT License
+
+  @xbghc/semanticscholar-mcp
+    Licensed under the MIT License
+
+  tavily-mcp
+    Licensed under the MIT License
+
+  serper-search-scrape-mcp-server
+    Licensed under the MIT License
+
+---------------------------------------------------------------------------
+Dependencies
+---------------------------------------------------------------------------
+
+Runtime dependencies (mcp, anyio, pydantic and their transitive dependencies)
+are resolved by pip at install time and are not redistributed in this package.
+
+A local `vendor/` directory may be present in a source checkout for offline
+acceleration. It is not part of the wheel; when it is used, the licenses
+shipped inside it apply to those files.

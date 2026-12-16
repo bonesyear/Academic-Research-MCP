@@ -1,0 +1,23 @@
+{
+  "displayName": "Academic Research Toolbox",
+  "shortDescription": "Multi-source scholarly search and citation expansion",
+  "longDescription": "Use eight academic backends through one MCP entry point for papers, authors, DOI metadata, citation networks, datasets, legal open-access full text, and supplementary web search.",
+  "developerName": "Local developer",
+  "tryPrompts": [
+    "Find recent papers on evaluating hallucinations in large language models",
+    "Expand the references and citing works for this paper",
+    "Find a legal open-access full text for this DOI"
+  ],
+  "mcpOverrides": {
+    "academic-research": {
+      "displayName": "Academic Research Toolbox",
+      "description": "Multi-source scholarly search and citation expansion"
+    }
+  },
+  "skillOverrides": {
+    "academic-research": {
+      "displayName": "Academic Research Toolbox",
+      "description": "Multi-source scholarly search and citation expansion"
+    }
+  }
+}

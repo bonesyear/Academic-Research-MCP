@@ -1,0 +1,64 @@
+{
+  "$schema": "https://catalog.msh.team/misc/kimi.plugin.schema.json",
+  "name": "academic-research",
+  "version": "1.0.0",
+  "description": "统一检索学术论文、作者、机构、引文、数据集与开放全文，整合 OpenAlex、Semantic Scholar、PubMed、arXiv、CrossRef、Europe PMC、OpenAIRE、DataCite 等来源。新增确定性混合路由规划工具 academic_route：先离线规划意图、主备后端与停止条件（不发起任何上游请求），再由 Agent 解析真实工具名执行并核验证据。开启路由门禁（ACADEMIC_ROUTE_ENFORCE=1）时，网关按 plan_id 强制计划校验，并以服务端绑定的 max_backends（去重后端数）与 max_calls（总调用次数）双重预算在分派前预防性拒绝超限调用。",
+  "keywords": [
+    "学术研究",
+    "论文检索",
+    "引文分析",
+    "开放获取",
+    "MCP"
+  ],
+  "author": "Local developer",
+  "license": "Apache-2.0",
+  "skillInstructions": "",
+  "interface": {
+    "displayName": "学术研究工具箱",
+    "shortDescription": "多源学术检索与引文拓展",
+    "longDescription": "通过一个 MCP 入口调用十三类学术后端，支持论文与作者检索、DOI 元数据、引文网络、数据集发现、合法开放获取全文和综合网络搜索。",
+    "developerName": "Local developer",
+    "websiteURL": "",
+    "iconUrl": "",
+    "category": "PRODUCTIVITY",
+    "defaultLocale": "zh-CN",
+    "locales": "./locales/",
+    "tryPrompts": [
+      "查找大语言模型幻觉评估的最新论文",
+      "拓展这篇论文的参考文献与被引文献",
+      "查找这个 DOI 的合法开放全文"
+    ],
+    "skillOverrides": {
+      "academic-research": {
+        "displayName": "学术研究工具箱",
+        "description": "多源学术检索与引文拓展"
+      }
+    },
+    "hostKind": "local",
+    "platforms": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "mcpOverrides": {
+      "academic-research": {
+        "displayName": "学术研究工具箱",
+        "description": "多源学术检索与引文拓展"
+      }
+    }
+  },
+  "skills": "./skills/",
+  "mcpServers": {
+    "academic-research": {
+      "command": "academic-research",
+      "args": [],
+      "env": {
+        "PYTHONUTF8": "1",
+        "ACADEMIC_GATEWAY_STARTUP_TIMEOUT": "300",
+        "ACADEMIC_GATEWAY_CALL_TIMEOUT": "300"
+      },
+      "startupTimeoutMs": 360000,
+      "toolTimeoutMs": 360000
+    }
+  }
+}
