@@ -12,10 +12,13 @@ import argparse
 import html
 import os
 import secrets
+import socket
+import subprocess
 import sys
 import threading
 import urllib.parse
 import webbrowser
+from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -26,6 +29,66 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_BODY = 64 * 1024
 LOOPBACK_CLIENTS = ("127.0.0.1", "::1")
+
+# Self-contained by design: a loopback page must not fetch fonts or styles from anywhere.
+# Palette: cool paper, Prussian ink, one accent; status colour only where it carries meaning.
+_STYLE = """
+:root{--paper:#F1F5F8;--card:#fff;--ink:#0F2740;--ink-2:#4A657C;--rule:#C9D8E4;
+--accent:#1B6CA8;--ok:#1C7A54;--warn:#8A6100;--must:#B3261E;
+--sans:system-ui,-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+--mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 20px 72px;background:var(--paper);color:var(--ink);
+font-family:var(--sans);line-height:1.6;-webkit-font-smoothing:antialiased}
+.slip{max-width:52rem;margin:0 auto}
+.eyebrow{margin:0 0 10px;font-family:var(--mono);font-size:.75rem;letter-spacing:.06em;
+text-transform:uppercase;color:var(--ink-2)}
+h1{margin:0 0 12px;font-size:clamp(1.6rem,3.2vw,2.2rem);line-height:1.2}
+.lede{margin:0 0 18px;max-width:44rem;color:var(--ink-2)}
+.tally{margin:0 0 28px;padding:10px 0;border-top:1px solid var(--rule);
+border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:.8rem;color:var(--ink-2)}
+.tally b{color:var(--ink);font-weight:600}
+.block{margin:0 0 26px}
+.block__title{display:flex;align-items:baseline;gap:10px;margin:0 0 10px;font-size:1rem;font-weight:600}
+.block__title span{font-family:var(--mono);font-size:.75rem;font-weight:400;color:var(--ink-2)}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.card--pad{padding:18px 20px}
+.row{display:grid;grid-template-columns:4px 1fr;border-top:1px solid var(--rule)}
+.row:first-child{border-top:0}
+.row__tab{background:var(--rule)}
+.row--ok .row__tab{background:var(--ok)}
+.row--warn .row__tab{background:var(--warn)}
+.row--must .row__tab{background:var(--must)}
+.row__body{padding:14px 18px}
+.row__head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-bottom:8px}
+.row__name{margin:0;font-size:1rem;font-weight:600}
+.badge{font-size:.72rem;font-weight:600;padding:1px 7px;border:1px solid currentColor;border-radius:3px}
+.badge--ok{color:var(--ok)}
+.badge--warn{color:var(--warn)}
+.badge--must{color:var(--must)}
+.badge--plain{color:var(--ink-2)}
+.need{font-size:.8rem;color:var(--ink-2)}
+.apply{margin-left:auto;font-size:.8rem;color:var(--accent)}
+.field{display:block}
+.field__name{display:block;margin-bottom:4px;font-family:var(--mono);font-size:.75rem;color:var(--ink-2)}
+.field input{width:100%;max-width:26rem;padding:8px 2px;font-family:var(--mono);font-size:.85rem;
+color:var(--ink);background:transparent;border:0;border-bottom:1.5px solid var(--rule);border-radius:0}
+.field input::placeholder{color:#7E96AB}
+.note{margin:8px 0 0;font-size:.8rem;color:var(--ink-2)}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:26px 0 6px}
+button{font:inherit;font-weight:600;padding:10px 22px;color:#fff;background:var(--ink);
+border:1px solid var(--ink);border-radius:4px;cursor:pointer}
+button:hover{background:#17395C}
+.actions p{margin:0;font-size:.8rem;color:var(--ink-2)}
+.notes{margin-top:32px;padding-top:20px;border-top:1px solid var(--rule);font-size:.85rem;color:var(--ink-2)}
+.notes h2{margin:0 0 6px;font-size:.9rem;color:var(--ink)}
+.notes p{margin:0 0 16px}
+code{font-family:var(--mono);font-size:.85em;background:#E3ECF3;padding:1px 4px;border-radius:2px;word-break:break-all}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.done-list{margin:12px 0 0;padding-left:1.2em}
+@media (max-width:560px){body{padding:20px 14px 56px}.row__body{padding:12px 14px}.apply{margin-left:0}}
+"""
 
 
 class SetupError(RuntimeError):
@@ -75,33 +138,33 @@ class SetupHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         params = urllib.parse.parse_qs(parsed.query)
         if parsed.path != "/" or not self._authorized(params):
-            self._send(403, _page(
-                "<h1>403</h1><p>请打开 setup 命令打印的完整 URL（带一次性 token）。</p>"))
+            self._send(403, _page(_sheet(
+                "<h1>403</h1><p>请打开 setup 命令打印的完整 URL（带一次性 token）。</p>")))
             return
         self._send(200, _form_page(self.server.token))
 
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path != "/":
-            self._send(404, _page("<h1>404</h1>"))
+            self._send(404, _page(_sheet("<h1>404</h1>")))
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
         if length <= 0 or length > MAX_BODY:
-            self._send(413, _page("<h1>413</h1><p>请求体为空或过大。</p>"))
+            self._send(413, _page(_sheet("<h1>413</h1><p>请求体为空或过大。</p>")))
             return
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         params = urllib.parse.parse_qs(raw, keep_blank_values=True)
         if not self._authorized(params):
-            self._send(403, _page(
-                "<h1>403</h1><p>token 缺失或不符；该页面已失效，请重新运行 setup 命令。</p>"))
+            self._send(403, _page(_sheet(
+                "<h1>403</h1><p>token 缺失或不符；该页面已失效，请重新运行 setup 命令。</p>")))
             return
         allowed = set(creds.writable_names())
         unknown = sorted(k for k in params if k not in allowed and k != "token")
         if unknown:
-            self._send(400, _page(
-                "<h1>400</h1><p>不支持的字段：" + _esc(", ".join(unknown)) + "</p>"))
+            self._send(400, _page(_sheet(
+                "<h1>400</h1><p>不支持的字段：" + _esc(", ".join(unknown)) + "</p>")))
             return
         stored = creds.load()
         # Empty fields leave the store untouched, so an unfilled form never deletes a key.
@@ -119,18 +182,18 @@ def _esc(value):
     return html.escape(str(value), quote=True)
 
 
+def _sheet(body):
+    return '<div class="card card--pad">' + body + "</div>"
+
+
 def _page(body):
     return (
         "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<meta name=\"referrer\" content=\"no-referrer\">"
         "<title>academic-research 凭据设置</title>"
-        "<style>body{font-family:system-ui,sans-serif;max-width:60rem;margin:2rem auto;"
-        "padding:0 1rem;line-height:1.5}table{border-collapse:collapse;width:100%}"
-        "th,td{border:1px solid #ccc;padding:.4rem .6rem;text-align:left;vertical-align:top}"
-        "input[type=text],input[type=email]{width:22rem;max-width:100%}"
-        "code{background:#f4f4f4;padding:0 .2rem}.need{color:#a00}</style></head><body>"
-        + body
-        + "</body></html>"
+        "<style>" + _STYLE + "</style></head><body>"
+        '<main class="slip">' + body + "</main></body></html>"
     )
 
 
@@ -142,68 +205,103 @@ def _state_label(info, state):
     return "未配置（必需）" if info["required"] else "未配置（可选）"
 
 
+def _row(info, state):
+    """One source as a slip row: status tab, name, need, apply link, fill-in line."""
+    kind = info["kind"]
+    if kind == "none":
+        tone = "plain"
+    elif state == "ready":
+        tone = "ok"
+    else:
+        tone = "must" if info["required"] else "warn"
+    if kind == "none":
+        need = ""
+    elif kind == "email":
+        need = "需要 contact email"
+    else:
+        need = "需要 key" if info["required"] else "可选 key"
+    field = ""
+    if kind == "key":
+        env = info["env"][0]
+        field = ('<label class="field"><span class="field__name">' + _esc(env) + "</span>"
+                 '<input type="text" name="' + _esc(env) + '" autocomplete="off" '
+                 'spellcheck="false"></label>')
+    elif kind == "email":
+        field = '<p class="note">由上方 contact email 提供</p>'
+    notes = []
+    if info["anonymous_tools"]:
+        notes.append("无 key 时仍可用：" + ", ".join(info["anonymous_tools"]))
+    if info["email_helps"]:
+        notes.append("contact email 对它有帮助")
+    note = '<p class="note">' + _esc("；".join(notes)) + "</p>" if notes else ""
+    apply = ('<a class="apply" href="' + _esc(info["apply_url"]) + '" target="_blank" '
+             'rel="noopener noreferrer">申请入口</a>') if info["apply_url"] else ""
+    return (
+        '<div class="row row--' + tone + '"><span class="row__tab" aria-hidden="true"></span>'
+        '<div class="row__body"><div class="row__head"><h3 class="row__name">'
+        + _esc(info["label"]) + '</h3><span class="badge badge--' + tone + '">'
+        + _esc(_state_label(info, state)) + "</span>"
+        + ('<span class="need">' + _esc(need) + "</span>" if need else "")
+        + apply + "</div>" + field + note + "</div></div>"
+    )
+
+
 def _form_page(token):
     states = creds.availability({name: name for name in creds.SOURCES})
-    rows = []
+    groups = {"must": [], "opt": [], "free": []}
     for name in creds.SOURCES:
         info = creds.source_info(name)
-        state = states[name]["state"]
+        row = _row(info, states[name]["state"])
         if info["kind"] == "none":
-            need = "无需凭据"
-        elif info["kind"] == "email":
-            need = "需要 contact email"
+            groups["free"].append(row)
+        elif info["required"]:
+            groups["must"].append(row)
         else:
-            need = "需要 key" if info["required"] else "可选 key"
-        field = ""
-        if info["kind"] == "key":
-            env = info["env"][0]
-            field = (
-                f'<input type="text" name="{_esc(env)}" autocomplete="off" '
-                f'spellcheck="false" placeholder="{_esc(env)}">'
-            )
-        elif info["kind"] == "email":
-            field = "<em>由上方 contact email 提供</em>"
-        apply = (
-            f'<a href="{_esc(info["apply_url"])}" target="_blank" rel="noopener noreferrer">'
-            "申请入口</a>" if info["apply_url"] else "—"
-        )
-        notes = []
-        if info["anonymous_tools"]:
-            notes.append("无 key 时仍可用：" + ", ".join(info["anonymous_tools"]))
-        if info["email_helps"]:
-            notes.append("contact email 对它有帮助")
-        if notes:
-            field += "<br><small>" + _esc("；".join(notes)) + "</small>"
-        rows.append(
-            "<tr><td>" + _esc(info["label"]) + "</td><td>" + _esc(need) + "</td><td>"
-            + apply + "</td><td>" + _esc(_state_label(info, state)) + "</td><td>"
-            + field + "</td></tr>"
-        )
+            groups["opt"].append(row)
+    counted = [n for n in creds.SOURCES if creds.source_info(n)["kind"] != "none"]
+    must = [n for n in counted if creds.source_info(n)["required"]]
+    opt = [n for n in counted if not creds.source_info(n)["required"]]
+    ready = sum(1 for n in counted if states[n]["state"] == "ready")
+    must_ready = sum(1 for n in must if states[n]["state"] == "ready")
+    opt_ready = sum(1 for n in opt if states[n]["state"] == "ready")
+
+    def section(title, hint, rows):
+        if not rows:
+            return ""
+        return ('<section class="block"><h2 class="block__title">' + title + "<span>" + hint
+                + '</span></h2><div class="card">' + "".join(rows) + "</div></section>")
+
     body = (
-        "<h1>academic-research 凭据设置</h1>"
-        "<p>凭据写入用户级文件 <code>" + _esc(creds.STORE_PATH) + "</code>（0600），"
+        '<header><p class="eyebrow">academic-research · MCP 网关</p>'
+        "<h1>凭据设置</h1>"
+        '<p class="lede">凭据写入用户级文件 <code>' + _esc(creds.STORE_PATH) + "</code>（0600），"
         "与安装目录分离。留空的字段保持原值不变。保存后<strong>重启 MCP 连接器</strong>才生效。</p>"
-        "<form method=\"post\" action=\"/\">"
-        "<input type=\"hidden\" name=\"token\" value=\"" + _esc(token) + "\">"
-        "<fieldset><legend>Contact email（可选）</legend>"
-        "<label>" + _esc(creds.CONTACT_EMAIL_ENV)
-        + ' <input type="email" name="' + _esc(creds.CONTACT_EMAIL_ENV)
-        + '" autocomplete="off" spellcheck="false"></label>'
-        "<p>填 contact email 可解锁 Unpaywall（其 API 必填 email），并让 Crossref 进入 polite pool"
-        "（Crossref REST API 本身无需注册）。NCBI（PubMed 与 PMC ID 转换）把它当作联系邮箱，"
-        "不提升速率；PubMed 的速率提升（3→10 次/秒）来自 NCBI API key。</p>"
-        "</fieldset>"
-        "<table><thead><tr><th>源</th><th>需要</th><th>申请</th><th>当前</th><th>填入</th></tr></thead>"
-        "<tbody>" + "".join(rows) + "</tbody></table>"
-        "<p><button type=\"submit\">保存并关闭</button></p></form>"
-        "<h2>这个 email 会发给谁</h2>"
+        '<p class="tally">已配置 <b>' + f"{ready}/{len(counted)}" + "</b> · 必需 <b>"
+        + f"{must_ready}/{len(must)}" + "</b> · 可选 <b>" + f"{opt_ready}/{len(opt)}"
+        + "</b></p></header>"
+        '<form method="post" action="/">'
+        '<input type="hidden" name="token" value="' + _esc(token) + '">'
+        '<section class="block"><h2 class="block__title">Contact email<span>可选</span></h2>'
+        '<div class="card card--pad"><label class="field"><span class="field__name">'
+        + _esc(creds.CONTACT_EMAIL_ENV) + '</span><input type="email" name="'
+        + _esc(creds.CONTACT_EMAIL_ENV) + '" autocomplete="off" spellcheck="false" '
+        'placeholder="you@example.edu"></label>'
+        '<p class="note">填 contact email 可解锁 Unpaywall（其 API 必填 email），并让 Crossref 进入 '
+        "polite pool（Crossref REST API 本身无需注册）。NCBI（PubMed 与 PMC ID 转换）把它当作联系邮箱，"
+        "不提升速率；PubMed 的速率提升（3→10 次/秒）来自 NCBI API key。</p></div></section>"
+        + section("必需凭据", "不填则该源不可用", groups["must"])
+        + section("可选凭据", "只影响速率或覆盖范围", groups["opt"])
+        + section("无需凭据", "匿名即可用", groups["free"])
+        + '<div class="actions"><button type="submit">保存并关闭</button>'
+        "<p>提交后本页面自动关闭，token 立即失效。</p></div></form>"
+        '<section class="notes"><h2>这个 email 会发给谁</h2>'
         "<p>它会写入以下主机请求的 User-Agent（<code>AcademicResearchMCP/1.0 (mailto:…)</code>）："
         + _esc(", ".join(creds.EMAIL_UA_HOSTS)) + "。其中 "
         + _esc(", ".join(creds.EMAIL_PARAM_HOSTS))
         + " 还会以 <code>email</code> 查询参数收到它。</p>"
-        "<h2>无浏览器环境</h2>"
-        "<p>直接编辑 <code>" + _esc(creds.STORE_PATH) + "</code>，键名即环境变量名，例如 "
-        "<code>{\"CORE_API_KEY\": \"…\"}</code>；文件缺失时按需新建即可。</p>"
+        "<h2>无浏览器环境</h2><p>直接编辑 <code>" + _esc(creds.STORE_PATH)
+        + "</code>，键名即环境变量名，例如 <code>{\"CORE_API_KEY\": \"…\"}</code>；"
+        "文件缺失时按需新建即可。</p></section>"
     )
     return _page(body)
 
@@ -217,10 +315,44 @@ def _done_page():
             "<li>" + _esc(info["label"]) + "：" + _esc(_state_label(info, states[name]["state"]))
             + "</li>"
         )
-    return _page(
-        "<h1>已保存</h1><p>本页面已关闭，token 已失效。已提交的凭据不会在此显示。</p>"
-        "<p>请<strong>重启 MCP 连接器</strong>后生效。</p><ul>" + "".join(lines) + "</ul>"
-    )
+    return _page(_sheet(
+        '<p class="eyebrow">academic-research · MCP 网关</p>'
+        "<h1>已保存</h1>"
+        "<p>本页面已关闭，token 已失效。已提交的凭据不会在此显示。</p>"
+        "<p>请<strong>重启 MCP 连接器</strong>后生效。</p>"
+        '<ul class="done-list">' + "".join(lines) + "</ul>"
+    ))
+
+
+def maybe_prompt():
+    """Pop the page once per day while it still has an unfilled field. Never raises."""
+    try:
+        states = creds.availability({name: name for name in creds.SOURCES})
+        if all(entry["state"] == "ready" for entry in states.values()):
+            return
+        marker = creds.STORE_DIR / ".setup_prompted"
+        today = date.today().isoformat()
+        if marker.exists() and marker.read_text(encoding="utf-8").strip() == today:
+            return
+        # A page already holding the port (ours from earlier, or a stale one) would make the
+        # child fail to bind, so probe first and keep today's prompt for when the port is free.
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            port = int(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT))
+            if probe.connect_ex((HOST, port)) == 0:
+                return
+        creds.STORE_DIR.mkdir(parents=True, exist_ok=True)
+        marker.write_text(today, encoding="utf-8")
+        detached = ({"creationflags": subprocess.CREATE_NO_WINDOW}
+                    if os.name == "nt" else {"start_new_session": True})
+        # Silent and detached: the gateway's stdout is the MCP protocol channel, and the page
+        # has to outlive a gateway restart. CREATE_NO_WINDOW, not DETACHED_PROCESS: measured, the
+        # latter still gives the child a visible console window, empty because stdio is DEVNULL.
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve())],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True, **detached)
+    except Exception:
+        pass
 
 
 def main(argv=None):

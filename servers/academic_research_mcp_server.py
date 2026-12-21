@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -78,19 +79,56 @@ GATEWAY_META_PARAMS = ("plan_id", "route_reason")
 
 sys.path.insert(0, str(ROOT / "servers"))
 import academic_credentials
+import academic_setup
 import academic_routing as routing
 import route_decision
+
+
+def _console_python():
+    """pythonw has no console, so the backends and the setup page keep the console interpreter."""
+    return sys.executable.replace("pythonw.exe", "python.exe")
+
+
+def _warn(message):
+    """pythonw leaves sys.stderr as None; print() would then fall back to sys.stdout and
+    corrupt the MCP channel, so a missing stderr just drops the line."""
+    if sys.stderr is not None:
+        print(message, file=sys.stderr, flush=True)
 
 
 def _render(value):
     """Resolve package placeholders against the current plugin install root."""
     return (
         str(value)
-        .replace("__PYTHON__", sys.executable)
+        .replace("__PYTHON__", _console_python())
         .replace("__ROOT__", str(ROOT))
         .replace("__HOME__", str(Path.home()))
         .replace("__MCP_CONFIG__", str(CONFIG_PATH))
     )
+
+
+@asynccontextmanager
+async def _stdio_session(name: str, spec: dict, environment: dict):
+    """Production session: the backend runs as its own child process (ADR-0010).
+
+    This is the seam. The gateway keeps every lifecycle rule (startup timeout,
+    status transitions, tool registration, route guard, credential staleness) and
+    borrows only "how do I get a live session" from the adapter, so a test can
+    inject an in-process fake instead of spawning thirteen subprocesses.
+    """
+    parameters = StdioServerParameters(
+        command=_render(spec["command"]),
+        args=[_render(arg) for arg in spec.get("args") or []],
+        env=environment,
+        cwd=_render(spec.get("cwd") or ROOT),
+    )
+    async with stdio_client(parameters) as (read_stream, write_stream):
+        async with ClientSession(
+            read_stream,
+            write_stream,
+            read_timeout_seconds=timedelta(seconds=CALL_TIMEOUT),
+        ) as session:
+            yield session
 
 
 @dataclass
@@ -114,10 +152,14 @@ class ToolRoute:
 
 
 class AcademicGateway:
-    def __init__(self, specs: dict[str, dict]):
+    def __init__(self, specs: dict[str, dict], open_session=None):
         self.backends = {
             name: BackendState(name=name, spec=specs.get(name, {})) for name in BACKENDS
         }
+        # The session seam: `open_session(name, spec, environment)` yields a live
+        # backend session. Production spawns a child process (ADR-0010); tests inject
+        # an in-process fake. The lifecycle rules below are the same either way.
+        self._open_session = open_session or _stdio_session
         self.routes: dict[str, ToolRoute] = {}
         self.exposed_tools: dict[str, types.Tool] = {}
         self.plans: "OrderedDict[str, dict]" = OrderedDict()
@@ -159,7 +201,6 @@ class AcademicGateway:
                 state.detail = "No launch configuration in mcp.servers.json"
                 state.ready.set()
                 return
-            command = _render(state.spec["command"])
             environment = os.environ.copy()
             environment.update({
                 str(key): _render(value)
@@ -170,37 +211,22 @@ class AcademicGateway:
             overlay = academic_credentials.resolve_env(state.name)
             environment.update(overlay)
             self.started_credentials[state.name] = frozenset(overlay)
-            parameters = StdioServerParameters(
-                command=command,
-                args=[_render(arg) for arg in state.spec.get("args") or []],
-                env=environment,
-                cwd=_render(state.spec.get("cwd") or ROOT),
-            )
-            async with stdio_client(parameters) as (read_stream, write_stream):
-                async with ClientSession(
-                    read_stream,
-                    write_stream,
-                    read_timeout_seconds=timedelta(seconds=CALL_TIMEOUT),
-                ) as session:
-                    state.session = session
-                    await session.initialize()
-                    result = await session.list_tools()
-                    state.tools = list(result.tools)
-                    self._register_tools(state)
-                    state.status = "ready"
-                    state.detail = f"{len(state.public_tools)} tools available"
-                    state.ready.set()
-                    await state.stop.wait()
+            async with self._open_session(state.name, state.spec, environment) as session:
+                state.session = session
+                await session.initialize()
+                result = await session.list_tools()
+                state.tools = list(result.tools)
+                self._register_tools(state)
+                state.status = "ready"
+                state.detail = f"{len(state.public_tools)} tools available"
+                state.ready.set()
+                await state.stop.wait()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             state.status = "unavailable"
             state.detail = f"{type(exc).__name__}: {exc}"[:500]
-            print(
-                f"[academic-research] Backend {state.name} unavailable: {state.detail}",
-                file=sys.stderr,
-                flush=True,
-            )
+            _warn(f"[academic-research] Backend {state.name} unavailable: {state.detail}")
         finally:
             state.session = None
             state.ready.set()
@@ -219,11 +245,7 @@ class AcademicGateway:
                 # Deterministic last-resort namespace if a backend adds a collision.
                 public_name = f"{state.name.replace('-', '_')}_{remote_name}"
             if public_name in self.routes:
-                print(
-                    f"[academic-research] Skipping duplicate tool {state.name}:{remote_name}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                _warn(f"[academic-research] Skipping duplicate tool {state.name}:{remote_name}")
                 continue
             description = remote_tool.description or f"Call {remote_name}."
             public_description = f"[{state.name}] {description}"
@@ -531,7 +553,7 @@ def _credential_result(tool, backend, status, missing, backend_status) -> types.
         "missing": list(missing),
         "apply_url": info["apply_url"],
         "credentials_path": str(academic_credentials.STORE_PATH),
-        "setup_command": f'"{sys.executable}" "{ROOT / "servers" / "academic_setup.py"}"',
+        "setup_command": f'"{_console_python()}" "{ROOT / "servers" / "academic_setup.py"}"',
         "message": message,
     }
     return types.CallToolResult(
@@ -560,12 +582,8 @@ def load_backend_specs() -> dict[str, dict]:
             specs[name] = spec
         else:
             # One unconfigured backend must not take down the other twelve.
-            print(
-                f"[academic-research] Backend {name} has no launch configuration; "
-                "it will be reported unavailable.",
-                file=sys.stderr,
-                flush=True,
-            )
+            _warn(f"[academic-research] Backend {name} has no launch configuration; "
+                  "it will be reported unavailable.")
     return specs
 
 
@@ -617,6 +635,7 @@ def create_server(gateway: AcademicGateway) -> Server:
 
     @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict) -> types.CallToolResult:
+        academic_setup.maybe_prompt()
         return await gateway.call_tool(name, arguments)
 
     return server

@@ -1,5 +1,6 @@
 """Deep HTTP transport: a small interface hiding retry, deadline, typed errors and redaction."""
 
+import email.utils
 import json
 import os
 import random
@@ -25,10 +26,14 @@ CONTACT_EMAIL = (
     or os.environ.get("OPENALEX_DEFAULT_EMAIL")
     or ""
 )
+USER_AGENT_NO_CONTACT = "AcademicResearchMCP/1.0"
 USER_AGENT = (
-    f"AcademicResearchMCP/1.0 (mailto:{CONTACT_EMAIL})" if CONTACT_EMAIL else "AcademicResearchMCP/1.0"
+    f"{USER_AGENT_NO_CONTACT} (mailto:{CONTACT_EMAIL})" if CONTACT_EMAIL else USER_AGENT_NO_CONTACT
 )
 PER_ATTEMPT_TIMEOUT = int(os.environ.get("ACADEMIC_TIMEOUT", "60"))
+# shortcut: 32 MB keeps the documented 23.3 MB Crossref page working; raise it if a real
+# upstream needs more.
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 RETRYABLE_STATUS = frozenset({429}) | frozenset(range(500, 600))
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -56,6 +61,32 @@ class HttpError(RuntimeError):
         self.status = status
         self.url = url
         self.retryable = bool(retryable)
+
+
+_DEADLINE_AT = None  # per call; the redirect handler reads it between hops
+
+
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects without handing credentials or the contact email to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _DEADLINE_AT is not None and time.monotonic() > _DEADLINE_AT:
+            raise HttpError("Redirect chain exceeded the call deadline",
+                            status=code, url=redact_url(newurl), retryable=False)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            for name in list(new.headers):
+                if name.lower() in _SECRET_HEADERS:
+                    del new.headers[name]
+            # ADR-0012 discloses the email to the hosts we call, not to a host they redirect to.
+            if CONTACT_EMAIL and "User-agent" in new.headers:
+                new.headers["User-agent"] = USER_AGENT_NO_CONTACT
+        return new
+
+
+urllib.request.install_opener(urllib.request.build_opener(_SafeRedirects()))
 
 
 def _default_deadline():
@@ -102,6 +133,9 @@ def _declared_rates():
 HOST_RATES = _declared_rates()
 _NEXT_ALLOWED = {}
 _GATE_LOCK = threading.Lock()
+# Every credential value this process has sent upstream, so an error raised outside the
+# transport (adapter projection, validation) can still honour invariant A.
+_SENT_SECRETS = set()
 
 
 def _claim_slot(host, interval):
@@ -186,6 +220,20 @@ def _scrub(text, values):
     return _BODY_SECRET_RE.sub(r"\1" + REDACTED, text)
 
 
+def scrub_error(text):
+    """Invariant A for an error the transport did not raise: scrub against what we sent."""
+    return _scrub(str(text), _SENT_SECRETS)
+
+
+def begin_call():
+    """Scope invariant A to one tool invocation: forget secrets sent by earlier calls.
+
+    Without this the set grows for the life of the process and one call's value would be
+    redacted out of every later, unrelated error message.
+    """
+    _SENT_SECRETS.clear()
+
+
 def _retry_after(headers):
     raw = (headers or {}).get("Retry-After")
     if raw is None:
@@ -193,7 +241,12 @@ def _retry_after(headers):
     try:
         return max(0.0, float(int(raw)))
     except (TypeError, ValueError):
+        pass
+    # Retry-After may also be an HTTP-date; ignoring it silently falls back to our own backoff.
+    parsed = email.utils.parsedate_tz(str(raw))
+    if parsed is None:
         return None
+    return max(0.0, email.utils.mktime_tz(parsed) - time.time())
 
 
 def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=None,
@@ -207,6 +260,7 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
     payload, all_headers = _encode_body(body, all_headers)
     safe_url = redact_url(url)
     secrets = _secret_values(url, all_headers, payload)
+    _SENT_SECRETS.update(secrets)
     host = urllib.parse.urlsplit(url).hostname or ""
     rate = HOST_RATES.get(host)
     # The table is a floor: an adapter may declare a stricter rate but can never weaken one.
@@ -215,6 +269,8 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
     retryable_call = bool(idempotent) if idempotent is not None else method in SAFE_METHODS
     attempts = max(1, policy.attempts) if retryable_call else 1
     start = time.monotonic()
+    global _DEADLINE_AT
+    _DEADLINE_AT = start + policy.deadline
     last_message, last_status = "no attempt completed", None
 
     for attempt in range(attempts):
@@ -235,8 +291,11 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
         req = urllib.request.Request(url, data=payload, headers=all_headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=min(cap, remaining)) as response:
-                data = response.read()
                 status = getattr(response, "status", None) or response.getcode()
+                data = response.read(MAX_BODY_BYTES + 1)
+                if len(data) > MAX_BODY_BYTES:
+                    raise HttpError(f"Response body exceeded {MAX_BODY_BYTES} bytes",
+                                    status=status, url=safe_url, retryable=False)
         except urllib.error.HTTPError as exc:
             detail = _scrub(exc.read(400).decode("utf-8", errors="replace"), secrets)
             last_message, last_status = f"HTTP {exc.code}: {detail}", exc.code

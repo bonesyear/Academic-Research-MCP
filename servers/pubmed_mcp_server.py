@@ -144,6 +144,12 @@ def _clean(value):
     return CONTROL_RE.sub(" ", value).strip() if isinstance(value, str) else value
 
 
+def _phrase(value):
+    """A filter value enters the query as one quoted phrase, so an operator inside it cannot
+    rewrite the query; a quote cannot be escaped inside a phrase, so it is dropped."""
+    return str(value).replace('"', "")
+
+
 def _quoted(value):
     return urllib.parse.quote(value, safe="!~*'()")
 
@@ -242,6 +248,11 @@ def _esearch(params):
 
 
 def _id_convert(ids, idtype=None):
+    # The converter takes a comma-separated list, so a comma inside an id would be read as a
+    # second id; refuse instead of submitting the wrong request.
+    for value in ids:
+        if "," in str(value):
+            raise ValueError(f"id must not contain a comma: {value!r}")
     params = [("tool", TOOL_IDENTIFIER), ("email", _email()), ("ids", ",".join(ids)),
               ("format", "json")]
     if idtype:
@@ -1153,22 +1164,22 @@ def pubmed_search_articles(
             applied["dateRange"] = {"minDate": low, "maxDate": high, "dateType": date_type}
             effective += f" AND ({low}[{date_type}] : {high}[{date_type}])"
         if publication_types:
-            types = [_clean(value) for value in publication_types]
+            types = [_phrase(_clean(value)) for value in publication_types]
             applied["publicationTypes"] = types
             effective += " AND (" + " OR ".join(f'"{value}"[Publication Type]' for value in types) + ")"
         if author:
-            applied["author"] = _clean(author)
-            effective += f" AND {applied['author']}[Author]"
+            applied["author"] = _phrase(_clean(author))
+            effective += f' AND "{applied["author"]}"[Author]'
         if journal:
-            applied["journal"] = _clean(journal)
+            applied["journal"] = _phrase(_clean(journal))
             effective += f' AND "{applied["journal"]}"[Journal]'
         if mesh_terms:
-            terms = [_clean(value) for value in mesh_terms]
+            terms = [_phrase(_clean(value)) for value in mesh_terms]
             applied["meshTerms"] = terms
             effective += " AND (" + " AND ".join(f'"{value}"[MeSH Terms]' for value in terms) + ")"
         if language:
-            applied["language"] = _clean(language)
-            effective += f" AND {applied['language']}[Language]"
+            applied["language"] = _phrase(_clean(language))
+            effective += f' AND "{applied["language"]}"[Language]'
         if has_abstract:
             applied["hasAbstract"] = True
             effective += " AND hasabstract[text word]"
@@ -1321,11 +1332,12 @@ def pubmed_fetch_fulltext(
                                     "detail": "Article not in PMC and no contact email is configured"}
                                    for entry in candidates)
             else:
-                _backfill_dois(candidates)
+                backfilled = _backfill_dois(candidates)
                 for entry in candidates:
                     pmid = entry["pmid"]
                     if not entry.get("doi"):
-                        unavailable.append({"pmid": pmid, "reason": "no-doi"})
+                        unavailable.append({"pmid": pmid, "reason": "no-doi" if backfilled
+                                            else "doi-lookup-failed"})
                         continue
                     kind, payload = _unpaywall_resolve(entry["doi"])
                     if kind == "found":
@@ -1355,12 +1367,12 @@ def pubmed_fetch_fulltext(
 def _backfill_dois(candidates):
     need = [entry["pmid"] for entry in candidates if not entry.get("doi")]
     if not need:
-        return
+        return True
     try:
         root = _eutils("efetch", {"db": "pubmed", "id": ",".join(need), "retmode": "xml"},
                        use_post=len(need) >= 100)
     except HttpError:
-        return
+        return False
     by_pmid = {}
     for node in root.findall("PubmedArticle"):
         medline = node.find("MedlineCitation")
@@ -1372,6 +1384,7 @@ def _backfill_dois(candidates):
     for entry in candidates:
         if not entry.get("doi") and by_pmid.get(entry["pmid"]):
             entry["doi"] = by_pmid[entry["pmid"]]
+    return True
 
 
 @mcp.tool()
@@ -1448,14 +1461,20 @@ def pubmed_find_related(pmid: str, relationship: str = "similar", max_results: i
                 try:
                     summaries = _esummary({"db": "pubmed", "id": source})
                 except HttpError:
-                    summaries = []
+                    summaries = None
                 pmc_id = summaries[0].get("pmcId") if summaries else None
-                payload["notice"] = (
-                    f"No reference list found in PMC for PMID {source} (PMCID {pmc_id})." if pmc_id
-                    else f"Reference lists require the source article to be indexed in PMC. PMID "
-                         f"{source} has no PMCID — references unavailable. Use "
-                         f"pubmed_fetch_articles to inspect the article record, or try "
-                         f"relationship: \"similar\" / \"cited_by\".")
+                if summaries is None:
+                    payload["notice"] = (
+                        f"NCBI esummary failed, so whether PMID {source} is indexed in PMC is "
+                        f"unknown; references are unavailable. Use pubmed_fetch_articles to "
+                        f"inspect the article record, or try relationship: \"similar\" / \"cited_by\".")
+                else:
+                    payload["notice"] = (
+                        f"No reference list found in PMC for PMID {source} (PMCID {pmc_id})." if pmc_id
+                        else f"Reference lists require the source article to be indexed in PMC. PMID "
+                             f"{source} has no PMCID — references unavailable. Use "
+                             f"pubmed_fetch_articles to inspect the article record, or try "
+                             f"relationship: \"similar\" / \"cited_by\".")
             return payload
         if all("score" in entry for entry in found):
             found.sort(key=lambda entry: -entry["score"])
@@ -1578,7 +1597,15 @@ def pubmed_lookup_citation(citations: list[Citation]) -> str:
                     or citation.author_name):
                 raise ValueError("Each citation must include at least one bibliographic field "
                                  "(journal, year, volume, first_page, or author_name).")
-            prepared.append((citation, citation.key if citation.key is not None else str(index + 1)))
+            key = citation.key if citation.key is not None else str(index + 1)
+            # ECitMatch is pipe-delimited with CR records: a delimiter inside a field shifts every
+            # later field and mislabels the result, so refuse rather than match the wrong paper.
+            for name, value in (("journal", citation.journal), ("year", citation.year),
+                                ("volume", citation.volume), ("first_page", citation.first_page),
+                                ("author_name", citation.author_name), ("key", key)):
+                if value is not None and any(ch in str(value) for ch in "|\r\n"):
+                    raise ValueError(f"citation field {name!r} must not contain '|' or a line break")
+            prepared.append((citation, key))
         bdata = "\r".join(
             f"{citation.journal or ''}|{citation.year or ''}|{citation.volume or ''}|"
             f"{citation.first_page or ''}|{citation.author_name or ''}|{key}|"

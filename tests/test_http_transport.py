@@ -4,16 +4,20 @@ Pins the NEW behavior: retry set, backoff, Retry-After, strict deadline, typed e
 redaction invariant, shape passthrough, seam purity. urlopen is always stubbed.
 Run: python -m unittest discover -s tests -t . -v   (vendored CPython 3.12)
 """
+import email.utils
 import json
 import random
 import subprocess
 import sys
+import time
 import unittest
+import urllib.request
 from unittest import mock
 
 from tests import http_fakes
 from tests.http_fakes import FakeResponse, http_error, network_error
 
+import academic_common
 import academic_http
 from academic_http import (
     DEFAULT_RETRY, HttpError, RetryPolicy, fetch, fetch_json, redact_url,
@@ -670,6 +674,96 @@ class PostBodyRedaction(unittest.TestCase):
                 self.assertIsNotNone(err)
                 self.assertNotIn(secret, str(err))
                 self.assertNotIn(secret, err.url)
+
+
+class EnvelopeRedaction(unittest.TestCase):
+    """Invariant A for an error the transport never raised (adapter projection / validation)."""
+
+    def test_generic_exception_message_is_scrubbed(self):
+        secret = "ENVELOPESECRET123456"
+
+        def boom():
+            plain_call([FakeResponse(b'{"ok":true}')],
+                       lambda: fetch_json("https://u.test/x?api_key=" + secret))
+            raise RuntimeError(f"upstream page rejected: {secret}")
+
+        payload = academic_common._respond(boom)
+        self.assertNotIn(secret, payload)
+        self.assertIn("<REDACTED>", payload)
+
+    def test_secrets_are_scoped_to_one_invocation(self):
+        """A value sent by an earlier call must not be redacted out of an unrelated later error."""
+        secret = "EARLIERSECRET123456"
+        plain_call([FakeResponse(b'{"ok":true}')],
+                   lambda: fetch_json("https://u.test/x?api_key=" + secret))
+
+        def boom():
+            raise RuntimeError(f"unrelated failure mentioning {secret}")
+
+        self.assertIn(secret, academic_common._respond(boom))
+
+
+class ResponseCap(unittest.TestCase):
+    def test_oversized_body_is_refused_without_retrying(self):
+        with mock.patch.object(academic_http, "MAX_BODY_BYTES", 16):
+            _, err, calls, _ = plain_call([FakeResponse(b"x" * 64)],
+                                          lambda: fetch_json("https://u.test/x"))
+        self.assertIsNotNone(err)
+        self.assertIn("exceeded", str(err))
+        self.assertFalse(err.retryable)
+        self.assertEqual(len(calls), 1)
+
+    def test_body_at_the_cap_is_returned(self):
+        with mock.patch.object(academic_http, "MAX_BODY_BYTES", 16):
+            got, err, _, _ = plain_call([FakeResponse(b"x" * 16)],
+                                        lambda: fetch("https://u.test/x"))
+        self.assertIsNone(err)
+        self.assertEqual(got, b"x" * 16)
+
+
+class RedirectPolicy(unittest.TestCase):
+    def _req(self):
+        return urllib.request.Request("https://a.test/x", headers={
+            "Authorization": "Bearer SECRET", "x-api-key": "KEYSECRET",
+            "User-Agent": academic_http.USER_AGENT})
+
+    def test_cross_host_drops_credentials_and_contact_email(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {"location": "https://b.test/y"}, "https://b.test/y")
+        self.assertNotIn("Authorization", new.headers)
+        self.assertNotIn("X-api-key", new.headers)
+        self.assertEqual(new.headers["User-agent"], academic_http.USER_AGENT_NO_CONTACT)
+
+    def test_same_host_keeps_them(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {"location": "https://a.test/y"}, "https://a.test/y")
+        self.assertEqual(new.headers["Authorization"], "Bearer SECRET")
+        self.assertEqual(new.headers["User-agent"], academic_http.USER_AGENT)
+
+    def test_chain_past_the_deadline_fails(self):
+        with mock.patch.object(academic_http, "_DEADLINE_AT", 0.0):
+            with self.assertRaises(academic_http.HttpError):
+                academic_http._SafeRedirects().redirect_request(
+                    self._req(), None, 302, "Found", {}, "https://a.test/y")
+
+
+class RetryAfterDate(unittest.TestCase):
+    """Retry-After may be seconds or an HTTP-date; both must bound the wait."""
+
+    def test_http_date_is_honoured(self):
+        when = email.utils.formatdate(time.time() + 7, usegmt=True)
+        _, _, _, slept = recorded_call(
+            [http_error(429, "x", headers={"Retry-After": when})],
+            lambda: fetch_json("https://u.test/x"))
+        delays = [c.args[0] for c in slept.call_args_list]
+        self.assertEqual(len(delays), 2)
+        self.assertTrue(all(6.0 <= delay <= 8.0 for delay in delays), delays)
+
+    def test_unparseable_value_falls_back_to_backoff(self):
+        _, _, _, slept = recorded_call(
+            [http_error(429, "x", headers={"Retry-After": "soon"})],
+            lambda: fetch_json("https://u.test/x"))
+        self.assertEqual([c.args[0] for c in slept.call_args_list], [1, 2])
 
 
 class RejectedResponse(unittest.TestCase):

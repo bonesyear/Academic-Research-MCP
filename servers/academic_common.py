@@ -11,7 +11,7 @@ VENDOR = str(ROOT / "vendor")
 site.addsitedir(VENDOR)
 sys.path.insert(0, VENDOR)
 
-from academic_http import HttpError
+from academic_http import HttpError, begin_call, scrub_error
 
 
 def _bounded(value, default=10, maximum=50):
@@ -22,13 +22,14 @@ def _bounded(value, default=10, maximum=50):
 
 
 def _respond(callback):
+    begin_call()
     try:
         return json.dumps(callback(), ensure_ascii=False, indent=2)
     except HttpError as exc:
         return json.dumps({"error": str(exc), "status": exc.status, "url": exc.url,
                            "retryable": exc.retryable}, ensure_ascii=False, indent=2)
     except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+        return json.dumps({"error": scrub_error(exc)}, ensure_ascii=False, indent=2)
 
 
 def _short_text(value, maximum=1500):

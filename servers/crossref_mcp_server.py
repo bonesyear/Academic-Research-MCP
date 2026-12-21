@@ -21,7 +21,7 @@ import urllib.parse
 from html.entities import html5 as _HTML5
 from typing import Literal
 
-from academic_http import HttpError, fetch
+from academic_http import HttpError, begin_call, fetch, scrub_error
 from mcp.server.fastmcp import FastMCP
 
 
@@ -1317,10 +1317,11 @@ _DOI_NOT_FOUND_HINT = (
 
 
 def _respond(callback):
+    begin_call()
     try:
         return json.dumps(callback(), ensure_ascii=False, indent=2)
     except CrossrefError as exc:
-        envelope = {"error": str(exc), "reason": exc.reason}
+        envelope = {"error": scrub_error(exc), "reason": exc.reason}
         envelope.update(exc.data)
         if exc.hint:
             envelope["hint"] = exc.hint
@@ -1329,7 +1330,7 @@ def _respond(callback):
         return json.dumps({"error": str(exc), "status": exc.status, "url": exc.url,
                            "retryable": exc.retryable}, ensure_ascii=False, indent=2)
     except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+        return json.dumps({"error": scrub_error(exc)}, ensure_ascii=False, indent=2)
 
 
 # --- Tools ----------------------------------------------------------------------------------

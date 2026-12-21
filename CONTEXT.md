@@ -35,4 +35,4 @@
 - **部分匿名 / partially anonymous**：后端无需凭据即可返回真实数据，但**仅限其工具子集**。tavily 是唯一实例：keyless 只覆盖 search 与 extract，crawl/map/research 返回 404 `unsupported_endpoint`。可用性因此必须标注到工具级，否则规划器会把注定失败的工具排进零凭据用户的计划。
 - **未配置 / unconfigured**：后端因缺少**必填**凭据而不可用的状态。与**上游失败**（upstream failure）是两回事：前者是本地配置问题、可自助修复，后者是远端问题。两者都必须对 Agent 可见，不得伪装成零结果。
 - **引导载体 / setup surface**：把「各源申请入口」与「凭据录入」交给用户的界面形态。MCP stdio 协议无弹窗原语，载体必须自带或借宿主能力。
-- **凭据存储 / credential store**：用户本机存放自填凭据的位置与格式（本轮待定）。
+- **凭据存储 / credential store**：用户本机存放自填凭据的位置与格式——`~/.academic-research/credentials.json`（0600），与安装目录分离（ADR-0017）。

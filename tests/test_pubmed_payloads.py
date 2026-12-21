@@ -328,8 +328,8 @@ class SearchArticles(Base):
         self.assertEqual(
             payload["effectiveQuery"],
             'graphene AND (2020/01/01[pdat] : 2024[pdat]) AND ("Review"[Publication Type]) '
-            'AND Ada One[Author] AND "Nature"[Journal] '
-            'AND ("Graphite"[MeSH Terms] AND "Graphene"[MeSH Terms]) AND eng[Language] '
+            'AND "Ada One"[Author] AND "Nature"[Journal] '
+            'AND ("Graphite"[MeSH Terms] AND "Graphene"[MeSH Terms]) AND "eng"[Language] '
             'AND hasabstract[text word] AND free full text[filter] AND humans[MeSH Terms]')
         self.assertEqual(payload["appliedFilters"]["dateRange"],
                          {"minDate": "2020/01/01", "maxDate": "2024", "dateType": "pdat"})

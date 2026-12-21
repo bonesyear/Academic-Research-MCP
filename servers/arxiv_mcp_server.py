@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 from typing import Literal
 
 from academic_common import _bounded, _respond
-from academic_http import HttpError, fetch
+from academic_http import HttpError, begin_call, fetch, scrub_error
 from mcp.server.fastmcp import FastMCP
 
 
@@ -218,13 +218,14 @@ def _list_markdown(papers, total, start):
 
 def _respond_text(callback):
     """_respond's envelope for markdown mode, whose success value is plain text."""
+    begin_call()
     try:
         return callback()
     except HttpError as exc:
         return json.dumps({"error": str(exc), "status": exc.status, "url": exc.url,
                            "retryable": exc.retryable}, ensure_ascii=False, indent=2)
     except Exception as exc:
-        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+        return json.dumps({"error": scrub_error(exc)}, ensure_ascii=False, indent=2)
 
 
 def _render(result, response_format, render_markdown):

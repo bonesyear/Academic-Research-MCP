@@ -116,6 +116,8 @@ def openaire_search(query: str, limit: int = 10, product_type: str = "",
         try:
             data = fetch_json(url, headers={"Authorization": f"Bearer {token}"} if token else {})
         except HttpError as exc:
+            # 401/403 is the typed signal; "Token expired" is OpenAIRE's own body phrase for the
+            # cases it answers with another status, so matching it is deliberate, not transport coupling.
             if token and (exc.status in (401, 403) or "Token expired" in str(exc)):
                 data = fetch_json(url)
                 authentication = "anonymous (expired token ignored)"
