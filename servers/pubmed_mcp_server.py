@@ -41,7 +41,7 @@ SUBSCRIPT = {"0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "�
 
 DOI_RE = re.compile(r"^10\.")
 PMID_RE = re.compile(r"^\d+$")
-PMCID_RE = re.compile(r"^PMC?(\d+)$", re.IGNORECASE)
+PMCID_RE = re.compile(r"^PMC(\d+)$", re.IGNORECASE)
 DATE_RE = re.compile(r"^$|^\d{4}([/\-.]\d{1,2}([/\-.]\d{1,2})?)?$")
 NCBI_DATE_RE = re.compile(r"^(\d{4})(?:\s+([A-Za-z]{3})(?:[/-][A-Za-z]{3})?(?:\s+(\d{1,2}))?)?$")
 MONTHS = {"Jan": "01", "Feb": "02", "Mar": "03", "Apr": "04", "May": "05", "Jun": "06",
@@ -1135,6 +1135,14 @@ def _require_choice(value, choices, name):
     return value
 
 
+def _filter_phrases(values, name):
+    _require_range(len(values), 1, 50, name)
+    phrases = [_phrase(_clean(value)) for value in values]
+    if any(not value for value in phrases):
+        raise ValueError(f"{name} must not contain empty values")
+    return phrases
+
+
 def _search_notice(total, pmid_count, offset, has_filters):
     if total == 0:
         return FILTERED_NOTICE if has_filters else NO_RESULT_NOTICE
@@ -1198,6 +1206,8 @@ def pubmed_search_articles(
                 raise ValueError(f"Invalid date: {value}. Use YYYY, YYYY/MM, YYYY/MM/DD or empty.")
 
         effective = _clean(query)
+        if not effective:
+            raise ValueError("query must not be empty")
         applied = {}
         if min_date and max_date:
             low = min_date.strip().replace("-", "/").replace(".", "/")
@@ -1205,7 +1215,7 @@ def pubmed_search_articles(
             applied["dateRange"] = {"minDate": low, "maxDate": high, "dateType": date_type}
             effective += f" AND ({low}[{date_type}] : {high}[{date_type}])"
         if publication_types:
-            types = [_phrase(_clean(value)) for value in publication_types]
+            types = _filter_phrases(publication_types, "publication_types")
             applied["publicationTypes"] = types
             effective += " AND (" + " OR ".join(f'"{value}"[Publication Type]' for value in types) + ")"
         if author:
@@ -1215,7 +1225,7 @@ def pubmed_search_articles(
             applied["journal"] = _phrase(_clean(journal))
             effective += f' AND "{applied["journal"]}"[Journal]'
         if mesh_terms:
-            terms = [_phrase(_clean(value)) for value in mesh_terms]
+            terms = _filter_phrases(mesh_terms, "mesh_terms")
             applied["meshTerms"] = terms
             effective += " AND (" + " AND ".join(f'"{value}"[MeSH Terms]' for value in terms) + ")"
         if language:

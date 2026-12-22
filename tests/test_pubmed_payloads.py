@@ -404,6 +404,32 @@ class SearchArticles(Base):
         self.assertEqual(calls, [])
         self.assertIn("Invalid date", payload["error"])
 
+    def test_empty_query_is_rejected_without_a_request(self):
+        payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "   ",
+                                 publication_types=["Review"])
+        self.assertEqual(calls, [])
+        self.assertIn("query must not be empty", payload["error"])
+
+    def test_empty_filter_items_are_rejected_without_a_request(self):
+        payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                                 publication_types=[""])
+        self.assertEqual(calls, [])
+        self.assertIn("publication_types must not contain empty values", payload["error"])
+        payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                                 mesh_terms=[""])
+        self.assertEqual(calls, [])
+        self.assertIn("mesh_terms must not contain empty values", payload["error"])
+
+    def test_filter_lists_over_fifty_items_are_rejected_without_a_request(self):
+        payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                                 publication_types=["Review"] * 51)
+        self.assertEqual(calls, [])
+        self.assertIn("publication_types must be between 1 and 50", payload["error"])
+        payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                                 mesh_terms=["Graphene"] * 51)
+        self.assertEqual(calls, [])
+        self.assertIn("mesh_terms must be between 1 and 50", payload["error"])
+
     def test_journal_sort_is_mapped_to_the_ncbi_name(self):
         _, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
                            sort="journal")
@@ -789,6 +815,12 @@ class FetchFulltext(Base):
                                  pmcids=["PMC9999999"], pmids=["111"])
         self.assertEqual(calls, [])
         self.assertEqual(payload, {"error": "Provide exactly one of pmcids or pmids."})
+
+    def test_malformed_pmcid_is_rejected_without_a_request(self):
+        payload, calls, _ = call([FakeResponse(PMC_ARTICLESET)], pm.pubmed_fetch_fulltext,
+                                 pmcids=["PM123"])
+        self.assertEqual(calls, [])
+        self.assertIn("Invalid PMC ID", payload["error"])
 
     def test_pmc_article_without_front_does_not_abort(self):
         xml = "<pmc-articleset><article><body><p>Body text.</p></body></article></pmc-articleset>"
