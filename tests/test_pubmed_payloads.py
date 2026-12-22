@@ -404,6 +404,25 @@ class SearchArticles(Base):
         self.assertEqual(calls, [])
         self.assertIn("Invalid date", payload["error"])
 
+    def test_journal_sort_is_mapped_to_the_ncbi_name(self):
+        _, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                           sort="journal")
+        self.assertEqual(query_of(calls)["sort"], ["JournalName"])
+        self.assertIn("journal", pm.SORTS)
+
+    def test_unexpected_search_root_is_an_error(self):
+        payload, _, _ = call([FakeResponse("<SomethingElse/>")], pm.pubmed_search_articles,
+                             "graphene")
+        self.assertIn("Invalid ESearch response from NCBI: missing eSearchResult",
+                      payload["error"])
+
+    def test_empty_page_with_nonzero_total_carries_a_notice(self):
+        empty = "<eSearchResult><Count>120</Count><IdList/></eSearchResult>"
+        payload, _, _ = call([FakeResponse(empty)], pm.pubmed_search_articles, "graphene")
+        self.assertEqual(payload["totalFound"], 120)
+        self.assertEqual(payload["pmids"], [])
+        self.assertIn("totalFound is 120", payload["notice"])
+
 
 class FetchArticles(Base):
     def test_article_projection(self):
@@ -459,6 +478,13 @@ class FetchArticles(Base):
         self.assertEqual(calls, [])
         self.assertIn("Invalid PMID", payload["error"])
 
+    def test_record_without_article_does_not_abort_the_batch(self):
+        xml = ("<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>222</PMID>"
+               "</MedlineCitation></PubmedArticle></PubmedArticleSet>")
+        payload, _, _ = call([FakeResponse(xml)], pm.pubmed_fetch_articles, ["222"])
+        self.assertEqual(payload["totalReturned"], 1)
+        self.assertEqual(payload["articles"][0]["pmid"], "222")
+
 
 class FormatCitations(Base):
     def test_apa_bibtex_and_ris(self):
@@ -488,6 +514,20 @@ class FormatCitations(Base):
                                  format="chicago")
         self.assertEqual(calls, [])
         self.assertIn("format must be one of", payload["error"])
+
+    def test_unexpected_root_is_an_error(self):
+        payload, _, _ = call([FakeResponse("<SomethingElse/>")], pm.pubmed_format_citations,
+                             ["111"])
+        self.assertEqual(payload, {"error": "Invalid EFetch response from NCBI: missing "
+                                            "PubmedArticleSet"})
+
+    def test_apa_derives_initials_when_initialstag_is_absent(self):
+        xml = ARTICLE.replace(
+            "<LastName>One</LastName><ForeName>Ada</ForeName><Initials>A</Initials>",
+            "<LastName>Doe</LastName><ForeName>Jane</ForeName>")
+        payload, _, _ = call([FakeResponse(xml)], pm.pubmed_format_citations, ["111"])
+        apa = payload["citations"][0]["citations"]["apa"]
+        self.assertTrue(apa.startswith("Doe, J., & The Consortium."))
 
 
 class FindRelated(Base):
@@ -522,6 +562,10 @@ class FindRelated(Base):
                              pm.pubmed_find_related, "111", relationship="references")
         self.assertIn("has no PMCID", payload["notice"])
 
+    def test_unexpected_root_is_an_error(self):
+        payload, _, _ = call([FakeResponse("<SomethingElse/>")], pm.pubmed_find_related, "111")
+        self.assertEqual(payload, {"error": "Invalid ELink response from NCBI: missing eLinkResult"})
+
 
 class LookupMesh(Base):
     def test_exact_heading_ranks_first_with_details(self):
@@ -553,6 +597,14 @@ class LookupMesh(Base):
                              pm.pubmed_lookup_mesh, "graphen")
         self.assertEqual(payload["results"], [])
         self.assertIn("pubmed_spell_check", payload["notice"])
+
+    def test_missing_docsums_do_not_fabricate_names(self):
+        esearch = ("<eSearchResult><Count>2</Count><IdList><Id>D1</Id><Id>D2</Id>"
+                   "</IdList></eSearchResult>")
+        payload, _, _ = call([FakeResponse(esearch), FakeResponse("<eSummaryResult/>")],
+                             pm.pubmed_lookup_mesh, "graphite[MH]")
+        self.assertEqual(payload["results"], [])
+        self.assertIn("no MeSH summaries", payload["notice"])
 
 
 class LookupCitation(Base):
@@ -604,6 +656,19 @@ class LookupCitation(Base):
         self.assertEqual(calls, [])
         self.assertIn("at least one bibliographic field", payload["error"])
 
+    def test_empty_key_is_rejected_without_a_request(self):
+        payload, calls, _ = call([FakeResponse("")], pm.pubmed_lookup_citation,
+                                 [pm.Citation(journal="Nature", key="")])
+        self.assertEqual(calls, [])
+        self.assertIn("key must not be empty", payload["error"])
+
+    def test_duplicate_key_is_rejected_without_a_request(self):
+        payload, calls, _ = call([FakeResponse("")], pm.pubmed_lookup_citation,
+                                 [pm.Citation(journal="Nature", key="2"),
+                                  pm.Citation(journal="Nature")])
+        self.assertEqual(calls, [])
+        self.assertIn("Duplicate citation key", payload["error"])
+
 
 class ConvertIds(Base):
     def test_records_and_the_pmc_rewrite(self):
@@ -623,6 +688,14 @@ class ConvertIds(Base):
         self.assertEqual(calls, [])
         self.assertIn("id_type must be one of", payload["error"])
 
+    def test_error_status_is_not_projected_as_empty_records(self):
+        error = {"status": "error", "message": "Invalid id type supplied"}
+        payload, _, _ = call([FakeResponse(error)], pm.pubmed_convert_ids, ["111"], "pmid")
+        self.assertIn("Invalid id type supplied", payload["error"])
+        payload, _, _ = call([FakeResponse({"status": "ok"})], pm.pubmed_convert_ids,
+                             ["111"], "pmid")
+        self.assertIn("missing records", payload["error"])
+
 
 class SpellCheck(Base):
     def test_suggestion(self):
@@ -638,6 +711,12 @@ class SpellCheck(Base):
         payload, _, _ = call([script], pm.pubmed_spell_check, "graphene")
         self.assertEqual(payload, {"original": "graphene", "corrected": "graphene",
                                    "hasSuggestion": False})
+
+    def test_unexpected_root_is_an_error(self):
+        payload, _, _ = call([FakeResponse("<SomethingElse/>")], pm.pubmed_spell_check,
+                             "graphene")
+        self.assertEqual(payload, {"error": "Invalid ESpell response from NCBI: "
+                                            "missing eSpellResult"})
 
 
 class FetchFulltext(Base):
@@ -710,6 +789,34 @@ class FetchFulltext(Base):
                                  pmcids=["PMC9999999"], pmids=["111"])
         self.assertEqual(calls, [])
         self.assertEqual(payload, {"error": "Provide exactly one of pmcids or pmids."})
+
+    def test_pmc_article_without_front_does_not_abort(self):
+        xml = "<pmc-articleset><article><body><p>Body text.</p></body></article></pmc-articleset>"
+        payload, _, _ = call([FakeResponse(xml)], pm.pubmed_fetch_fulltext, pmcids=["PMC123"])
+        self.assertEqual(payload["totalReturned"], 1)
+        self.assertEqual(payload["articles"][0]["sections"], [{"text": "Body text."}])
+
+    def test_backfill_with_unexpected_root_is_an_error(self):
+        idconv = {"status": "ok", "records": [{"requested-id": "111", "pmid": "111"}]}
+        payload, _, _ = call([FakeResponse(idconv), FakeResponse("<SomethingElse/>")],
+                             pm.pubmed_fetch_fulltext, pmids=["111"])
+        self.assertEqual(payload, {"error": "Invalid EFetch response from NCBI: missing "
+                                            "PubmedArticleSet"})
+
+    def test_fulltext_sections_are_capped_by_the_character_budget(self):
+        big = "x" * 200
+        xml = ("<pmc-articleset><article><front><article-meta>"
+               "<article-id pub-id-type='pmcid'>9999999</article-id></article-meta></front>"
+               f"<body><sec><title>Intro</title><p>{big}</p></sec>"
+               f"<sec><title>Later</title><p>{big}</p></sec></body></article></pmc-articleset>")
+        with mock.patch.object(pm, "FULLTEXT_CHAR_BUDGET", 50):
+            payload, _, _ = call([FakeResponse(xml)], pm.pubmed_fetch_fulltext,
+                                 pmcids=["PMC9999999"])
+        sections = payload["articles"][0]["sections"]
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0]["title"], "Intro")
+        self.assertEqual(len(sections[0]["text"]), 50)
+        self.assertIn("response budget", payload["notice"])
 
 
 if __name__ == "__main__":

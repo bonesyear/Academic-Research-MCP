@@ -192,7 +192,11 @@ def _decode_reference(match):
     digits = decimal if decimal is not None else hexadecimal
     if digits is None:
         return reference
-    code_point = int(digits, 10 if decimal is not None else 16)
+    # Capped before int(): a multi-thousand-digit reference is out of range, and int() refuses it.
+    significant = digits.lstrip("0")
+    if not significant or len(significant) > 7:
+        return reference
+    code_point = int(significant, 10 if decimal is not None else 16)
     # Zero, past the last code point, or half of a surrogate pair: left as deposited rather than
     # replaced with U+FFFD, because a lone surrogate reaching the payload is a serialization hazard.
     if code_point < 1 or code_point > 0x10FFFF or 0xD800 <= code_point <= 0xDFFF:
@@ -694,7 +698,9 @@ def _separate_words(run, offset, whole):
     after = whole[after_index] if after_index < len(whole) else None
     if not before or not after or not _WORD_CHAR.match(after):
         return ""
-    return " " if (_WORD_CHAR.match(before) or _SENTENCE_END.match(before)) else ""
+    if _WORD_CHAR.match(before):
+        return ""
+    return " " if _SENTENCE_END.match(before) else ""
 
 
 def _last_index(values, value):
@@ -728,10 +734,28 @@ def read_numeric_superscripts(text):
             if close:
                 opener = stack.pop() if stack else None
                 if opener is not None and opener["invalid"] == invalid and length > opener["content"]:
+                    content = "".join(parts)
+                    pieces = []
+                    cursor = opener["content"]
+                    for inner in edits:
+                        if cursor <= inner["content_from"] and inner["content_to"] <= length:
+                            pieces.append(content[cursor:inner["content_from"]])
+                            pieces.append(inner["value"])
+                            cursor = inner["content_to"]
+                    pieces.append(content[cursor:length])
+                    value = "".join(pieces)
                     start = opener["start"]
                     while start > 0 and text[start - 1] in _JS_SPACE_SET:
                         start -= 1
-                    edits.append((start, offset + len(tag), opener["content"], length))
+                    edits.append({
+                        "start": start,
+                        "end": offset + len(tag),
+                        "content_from": opener["content"],
+                        "content_to": length,
+                        "value": f"^{value}" if len(value) == 1 else f"^{{{value}}}",
+                    })
+                    # The converted superscript is valid content for an enclosing superscript.
+                    invalid -= 1
             elif not self_close:
                 stack.append({"start": offset, "content": length, "invalid": invalid + 1})
                 invalid += 1
@@ -740,14 +764,16 @@ def read_numeric_superscripts(text):
         previous = offset + len(tag)
     if not edits:
         return text
-    content = "".join(parts)
+    top = [edit for edit in edits
+           if not any(other["start"] <= edit["start"] and edit["end"] <= other["end"]
+                      and other is not edit for other in edits)]
+    top.sort(key=lambda edit: edit["start"])
     out = []
     cursor = 0
-    for start, end, content_from, content_to in edits:
-        value = content[content_from:content_to]
-        out.append(text[cursor:start])
-        out.append(f"^{value}" if len(value) == 1 else f"^{{{value}}}")
-        cursor = end
+    for edit in top:
+        out.append(text[cursor:edit["start"]])
+        out.append(edit["value"])
+        cursor = edit["end"]
     out.append(text[cursor:])
     return "".join(out)
 
@@ -779,9 +805,8 @@ def strip_tags(text, unlisted):
                 verdict = "inline"
         if close:
             opener = _last_index(removed, name)
-            if opener < 0:
-                return tag
-            removed.pop(opener)
+            if opener >= 0:
+                removed.pop(opener)
         elif not self_close:
             removed.append(name)
         if verdict == "tight":
@@ -1046,7 +1071,21 @@ def _request(path, single=False):
     except ValueError:
         raise CrossrefError("Crossref returned HTTP 200 with a body that is not valid JSON.",
                             reason=MALFORMED_RESPONSE) from None
-    return envelope.get("message") if isinstance(envelope, dict) else None
+    if not isinstance(envelope, dict) or "message" not in envelope:
+        raise CrossrefError("Crossref returned HTTP 200 without a message envelope.",
+                            reason=MALFORMED_RESPONSE)
+    message = envelope["message"]
+    if single:
+        if not isinstance(message, dict) or not message:
+            raise CrossrefError("Crossref returned HTTP 200 with an empty or malformed record.",
+                                reason=MALFORMED_RESPONSE)
+        return message
+    if (not isinstance(message, dict) or not isinstance(message.get("items"), list)
+            or not isinstance(message.get("total-results"), int)
+            or isinstance(message.get("total-results"), bool)):
+        raise CrossrefError("Crossref returned HTTP 200 with a malformed result page.",
+                            reason=MALFORMED_RESPONSE)
+    return message
 
 
 def _quote(value):
@@ -1058,7 +1097,7 @@ def _to_works_search_result(message):
     result = {
         "totalResults": message.get("total-results"),
         "itemsPerPage": message.get("items-per-page"),
-        "items": message.get("items") or [],
+        "items": _dicts(message.get("items")),
     }
     if message.get("next-cursor") is not None:
         result["nextCursor"] = message["next-cursor"]
@@ -1116,7 +1155,7 @@ def _search_journals_service(rows, offset, query, issn):
     if offset > 0:
         params.append(("offset", str(offset)))
     message = _request("/journals?" + urllib.parse.urlencode(params))
-    return {"totalResults": message.get("total-results"), "items": message.get("items") or []}
+    return {"totalResults": message.get("total-results"), "items": _dicts(message.get("items"))}
 
 
 def _search_funders_service(rows, offset, query, funder_doi):
@@ -1130,7 +1169,7 @@ def _search_funders_service(rows, offset, query, funder_doi):
     if offset > 0:
         params.append(("offset", str(offset)))
     message = _request("/funders?" + urllib.parse.urlencode(params))
-    return {"totalResults": message.get("total-results"), "items": message.get("items") or []}
+    return {"totalResults": message.get("total-results"), "items": _dicts(message.get("items"))}
 
 
 def _get_journal_works(issns, rows, offset, cursor):
@@ -1153,8 +1192,16 @@ def _get_single(path):
 
 
 # --- Record projections ---------------------------------------------------------------------
+def _dicts(values):
+    return [value for value in values if isinstance(value, dict)] if isinstance(values, list) else []
+
+
+def _strings(values):
+    return [value for value in values if isinstance(value, str)] if isinstance(values, list) else []
+
+
 def _ror_id(ids):
-    for entry in ids or []:
+    for entry in _dicts(ids):
         if (entry.get("id-type") or "").upper() == "ROR":
             return entry.get("id")
     return None
@@ -1177,8 +1224,9 @@ def _normalize_author(author):
             out[name] = normalize_text(author[key])
     if author.get("ORCID"):
         out["orcid"] = author["ORCID"]
-    if author.get("affiliation"):
-        out["affiliation"] = [_normalize_affiliation(a) for a in author["affiliation"]]
+    affiliations = _dicts(author.get("affiliation"))
+    if affiliations:
+        out["affiliation"] = [_normalize_affiliation(a) for a in affiliations]
     if author.get("sequence"):
         out["sequence"] = author["sequence"]
     return out
@@ -1199,10 +1247,12 @@ def _normalize_funder(funder):
 
 
 def _group_relations(relation):
+    if not isinstance(relation, dict):
+        return []
     groups = []
-    for rel_type, entries in (relation or {}).items():
+    for rel_type, entries in relation.items():
         by_scheme = {}
-        for entry in entries or []:
+        for entry in _dicts(entries):
             key = f"{entry.get('id-type')} {entry.get('asserted-by')}"
             group = by_scheme.get(key)
             if group is None:
@@ -1229,10 +1279,12 @@ def _normalize_update(update):
 
 def _project_updates(raw):
     out = {}
-    if raw.get("updated-by"):
-        out["updatedBy"] = [_normalize_update(u) for u in raw["updated-by"]]
-    if raw.get("update-to"):
-        out["updateTo"] = [_normalize_update(u) for u in raw["update-to"]]
+    updated_by = _dicts(raw.get("updated-by"))
+    if updated_by:
+        out["updatedBy"] = [_normalize_update(u) for u in updated_by]
+    update_to = _dicts(raw.get("update-to"))
+    if update_to:
+        out["updateTo"] = [_normalize_update(u) for u in update_to]
     return out
 
 
@@ -1357,17 +1409,18 @@ def get_work(doi: str, offset: int = 0, limit: int = 25) -> str:
             raise _not_found("doi_not_found", f"No Crossref record for DOI: {bare}",
                              {"doi": bare}, _DOI_NOT_FOUND_HINT)
 
-        title = normalize_markup_text(raw["title"][0]) if raw.get("title") else None
+        titles = _strings(raw.get("title"))
+        title = normalize_markup_text(titles[0]) if titles else None
         subtitle = None
-        if raw.get("subtitle"):
-            subtitle = normalize_markup_text(raw["subtitle"][0])
-        elif raw.get("short-title"):
-            subtitle = normalize_markup_text(raw["short-title"][0])
-        container_titles = ([normalize_markup_text(t) for t in raw["container-title"]]
-                            if raw.get("container-title") else None)
+        subtitles = _strings(raw.get("subtitle")) or _strings(raw.get("short-title"))
+        if subtitles:
+            subtitle = normalize_markup_text(subtitles[0])
+        container_titles = [normalize_markup_text(t)
+                            for t in _strings(raw.get("container-title"))]
         container_title = container_titles[0] if container_titles else None
         published = resolve_work_date(raw)
-        deposited_authors = raw.get("author")
+        raw_authors = raw.get("author")
+        deposited_authors = _dicts(raw_authors) if isinstance(raw_authors, list) else None
         author_total = len(deposited_authors) if deposited_authors else 0
         author_page = ([_normalize_author(a) for a in deposited_authors[offset:offset + cap]]
                        if deposited_authors is not None else None)
@@ -1402,8 +1455,9 @@ def get_work(doi: str, offset: int = 0, limit: int = 25) -> str:
             result["authors"] = author_page
             result["authorCount"] = author_total
             result["offset"] = offset
-        if raw.get("editor"):
-            result["editors"] = [_normalize_author(e) for e in raw["editor"]]
+        editors = _dicts(raw.get("editor"))
+        if editors:
+            result["editors"] = [_normalize_author(e) for e in editors]
         if raw.get("abstract") is not None:
             result["abstract"] = normalize_markup_text(raw["abstract"])
         if raw.get("is-referenced-by-count") is not None:
@@ -1425,9 +1479,11 @@ def get_work(doi: str, offset: int = 0, limit: int = 25) -> str:
             result["memberId"] = member_id
         if published is not None:
             result["published"] = published
-        if raw.get("funder"):
-            result["funders"] = [_normalize_funder(f) for f in raw["funder"]]
-        if raw.get("license"):
+        funders = _dicts(raw.get("funder"))
+        if funders:
+            result["funders"] = [_normalize_funder(f) for f in funders]
+        licenses = _dicts(raw.get("license"))
+        if licenses:
             result["licenses"] = [{
                 "url": entry.get("URL"),
                 **({"contentVersion": entry["content-version"]} if entry.get("content-version") else {}),
@@ -1435,8 +1491,9 @@ def get_work(doi: str, offset: int = 0, limit: int = 25) -> str:
                    if entry.get("delay-in-days") is not None else {}),
                 **({"start": entry["start"]["date-time"]}
                    if (entry.get("start") or {}).get("date-time") is not None else {}),
-            } for entry in raw["license"]]
-        if raw.get("link"):
+            } for entry in licenses]
+        links = _dicts(raw.get("link"))
+        if links:
             result["links"] = [{
                 "url": entry.get("URL"),
                 **({"contentType": entry["content-type"]} if entry.get("content-type") else {}),
@@ -1444,11 +1501,12 @@ def get_work(doi: str, offset: int = 0, limit: int = 25) -> str:
                    if entry.get("content-version") is not None else {}),
                 **({"intendedApplication": entry["intended-application"]}
                    if entry.get("intended-application") else {}),
-            } for entry in raw["link"]]
+            } for entry in links]
         if raw.get("URL"):
             result["url"] = raw["URL"]
-        if raw.get("subject"):
-            result["subject"] = [normalize_text(s) for s in raw["subject"]]
+        subjects = _strings(raw.get("subject"))
+        if subjects:
+            result["subject"] = [normalize_text(s) for s in subjects]
         if raw.get("language"):
             result["language"] = raw["language"]
         if page_cut:
@@ -1488,7 +1546,7 @@ def get_references(doi: str, offset: int = 0, limit: int = 100) -> str:
             raise _not_found("doi_not_found", f"No Crossref record for DOI: {bare}",
                              {"doi": bare}, _DOI_NOT_FOUND_HINT)
 
-        deposited = raw.get("reference") or []
+        deposited = _dicts(raw.get("reference"))
         if not deposited:
             return {
                 "doi": raw.get("DOI"), "referenceCount": 0, "offset": offset, "references": [],
@@ -1717,20 +1775,22 @@ def search_works(
 
 def _project_work_summary(raw, author_cap):
     published = resolve_work_summary_date(raw)
-    container_titles = ([normalize_markup_text(t) for t in raw["container-title"]]
-                        if raw.get("container-title") else None)
+    container_titles = [normalize_markup_text(t)
+                        for t in _strings(raw.get("container-title"))]
     out = {"doi": raw.get("DOI")}
-    if raw.get("title") and raw["title"][0] is not None:
-        out["title"] = normalize_markup_text(raw["title"][0])
+    titles = _strings(raw.get("title"))
+    if titles:
+        out["title"] = normalize_markup_text(titles[0])
     if raw.get("type") is not None:
         out["type"] = raw["type"]
-    if raw.get("author"):
-        out["authorCount"] = len(raw["author"])
+    authors = _dicts(raw.get("author"))
+    if authors:
+        out["authorCount"] = len(authors)
         out["authors"] = [{
             **({"given": normalize_text(a["given"])} if a.get("given") else {}),
             **({"family": normalize_text(a["family"])} if a.get("family") else {}),
             **({"name": normalize_text(a["name"])} if a.get("name") else {}),
-        } for a in raw["author"][:author_cap]]
+        } for a in authors[:author_cap]]
     if published is not None:
         out["published"] = published
     if container_titles:
@@ -1757,8 +1817,9 @@ def _project_work_summary(raw, author_cap):
 def _project_works_page(raw):
     published = resolve_work_summary_date(raw)
     out = {"doi": raw.get("DOI")}
-    if raw.get("title") and raw["title"][0] is not None:
-        out["title"] = normalize_markup_text(raw["title"][0])
+    titles = _strings(raw.get("title"))
+    if titles:
+        out["title"] = normalize_markup_text(titles[0])
     if raw.get("type") is not None:
         out["type"] = raw["type"]
     if published is not None:
@@ -1794,6 +1855,10 @@ def search_journals(
         _validate_int("works_offset", works_offset, 0, WORKS_OFFSET_CAP)
         query_value = non_blank(query)
         issn_value = non_blank(issn)
+        if query_value is not None and issn_value is not None:
+            raise CrossrefError(
+                "Provide query or issn, not both — an issn lookup reads one journal and ignores "
+                "query when both are supplied.", reason=INVALID_PARAMETER)
         if issn_value is not None and not _ISSN_PATTERN.match(issn_value):
             raise CrossrefError(
                 'ISSN must be 8 digits in the format xxxx-xxxx or xxxxxxxx, e.g. "1234-5678".',
@@ -1985,13 +2050,16 @@ def _project_journal(raw, with_breakdown):
         out["issnL"] = raw["ISSN-L"]
     if raw.get("ISSN"):
         out["issn"] = raw["ISSN"]
-    if raw.get("issn-type"):
+    issn_types = _dicts(raw.get("issn-type"))
+    if issn_types:
         out["issnTypes"] = [{"value": t.get("value"), **({"type": t["type"]} if t.get("type") is not None else {})}
-                            for t in raw["issn-type"]]
+                            for t in issn_types]
     if raw.get("publisher") is not None:
         out["publisher"] = normalize_text(raw["publisher"])
-    if raw.get("subjects"):
-        out["subjects"] = [{"name": normalize_text(s.get("name"))} for s in raw["subjects"]]
+    subjects = [normalize_text(s["name"]) for s in _dicts(raw.get("subjects"))
+                if isinstance(s.get("name"), str)]
+    if subjects:
+        out["subjects"] = [{"name": name} for name in subjects]
     counts = raw.get("counts") or {}
     for key, name in (("total-dois", "totalDois"), ("current-dois", "currentDois"),
                       ("backfile-dois", "backfileDois")):
@@ -2032,6 +2100,10 @@ def search_funders(
         _validate_int("works_offset", works_offset, 0, WORKS_OFFSET_CAP)
         query_value = non_blank(query)
         funder_doi_value = non_blank(funder_doi)
+        if query_value is not None and funder_doi_value is not None:
+            raise CrossrefError(
+                "Provide query or funder_doi, not both — a funder_doi lookup reads one funder "
+                "and ignores query when both are supplied.", reason=INVALID_PARAMETER)
         if funder_doi_value is not None and not _FUNDER_DOI_PATTERN.match(funder_doi_value):
             raise CrossrefError(
                 'Funder DOI must be the bare registry ID ("100000001") or the full DOI "10.13039/" '
@@ -2139,10 +2211,16 @@ def search_funders(
                 reason="ambiguous_funder",
                 data={"candidates": candidates, "matchedTotal": funders_total})
 
-        funder_id = (raw_funders[0] or {}).get("id") or funder_doi_value
+        funder_id = raw_funders[0].get("id") or funder_doi_value
         if not funder_id:
-            if notices:
-                payload["notice"] = " ".join(notices)
+            notices.append(
+                "include_works was requested but skipped: "
+                f"\"{funders[0].get('name', '(unnamed)')}\" has no registry ID in the Crossref "
+                "Funder Registry, and the funded-works list can only be addressed by that ID. "
+                "No works were looked up — this is not a statement that the funder has none. "
+                "There is no alternative identifier to retry with; call crossref_search_funders "
+                "with funder_doi set to the funder's registry ID to fetch its works instead.")
+            payload["notice"] = " ".join(notices)
             return payload
 
         works_result = _get_funder_works(funder_id, works_window["rows"], works_offset,
@@ -2192,8 +2270,9 @@ def _project_funder(raw, with_descendants):
         out["id"] = raw["id"]
     if raw.get("name") is not None:
         out["name"] = normalize_text(raw["name"])
-    if raw.get("alt-names"):
-        out["altNames"] = [normalize_text(n) for n in raw["alt-names"]]
+    alt_names = _strings(raw.get("alt-names"))
+    if alt_names:
+        out["altNames"] = [normalize_text(n) for n in alt_names]
     if raw.get("location") is not None:
         out["country"] = normalize_text(raw["location"])
     if raw.get("uri") is not None:
@@ -2242,7 +2321,7 @@ def get_member(member_id: int) -> str:
         primary_name = (normalize_text(raw["primary-name"])
                         if raw.get("primary-name") is not None else None)
         names = []
-        for name in raw.get("names") or []:
+        for name in _strings(raw.get("names")):
             if not name:
                 continue
             text = normalize_text(name)
