@@ -740,6 +740,18 @@ class RedirectPolicy(unittest.TestCase):
         self.assertEqual(new.headers["Authorization"], "Bearer SECRET")
         self.assertEqual(new.headers["User-agent"], academic_http.USER_AGENT)
 
+    def test_scheme_downgrade_strips_credentials(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {"location": "http://a.test/y"}, "http://a.test/y")
+        self.assertNotIn("Authorization", new.headers)
+        self.assertNotIn("X-api-key", new.headers)
+
+    def test_cross_origin_strips_secret_query_params(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {}, "https://b.test/y?api_key=SECRET123&q=keep")
+        self.assertNotIn("api_key", new.full_url)
+        self.assertIn("q=keep", new.full_url)
+
     def test_chain_past_the_deadline_fails(self):
         with mock.patch.object(academic_http, "_DEADLINE_AT", 0.0):
             with self.assertRaises(academic_http.HttpError):
@@ -764,6 +776,20 @@ class RetryAfterDate(unittest.TestCase):
             [http_error(429, "x", headers={"Retry-After": "soon"})],
             lambda: fetch_json("https://u.test/x"))
         self.assertEqual([c.args[0] for c in slept.call_args_list], [1, 2])
+
+
+class RejectScrubbing(unittest.TestCase):
+    """A reject() predicate reads the raw body, so its message can echo a credential we sent."""
+
+    def test_reject_message_is_scrubbed(self):
+        secret = "REJECTSECRET1234567"
+        _, err, _, _ = plain_call(
+            [FakeResponse(b"<ERROR>bad key</ERROR>")],
+            lambda: fetch_json("https://u.test/x?api_key=" + secret,
+                               reject=lambda body: "upstream said key " + secret))
+        self.assertIsNotNone(err)
+        self.assertNotIn(secret, str(err))
+        self.assertIn("<REDACTED>", str(err))
 
 
 class RejectedResponse(unittest.TestCase):

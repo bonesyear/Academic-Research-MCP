@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import webbrowser
 from datetime import date
@@ -27,6 +28,9 @@ import academic_credentials as creds
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+# An auto-spawned page must not become a standing listener (ADR-0016), so it exits when nobody
+# is using it; a manually started page has no such limit.
+IDLE_TIMEOUT = 1800
 MAX_BODY = 64 * 1024
 LOOPBACK_CLIENTS = ("127.0.0.1", "::1")
 
@@ -101,6 +105,7 @@ class SetupServer(HTTPServer):
 
     def __init__(self, port, token=None):
         self.token = token or secrets.token_urlsafe(32)
+        self.last_request = time.monotonic()
         try:
             super().__init__((HOST, port), SetupHandler)
         except OSError as exc:
@@ -135,6 +140,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         return bool(self.server.token) and secrets.compare_digest(token, self.server.token)
 
     def do_GET(self):
+        self.server.last_request = time.monotonic()
         parsed = urllib.parse.urlsplit(self.path)
         params = urllib.parse.parse_qs(parsed.query)
         if parsed.path != "/" or not self._authorized(params):
@@ -144,6 +150,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         self._send(200, _form_page(self.server.token))
 
     def do_POST(self):
+        self.server.last_request = time.monotonic()
         if urllib.parse.urlsplit(self.path).path != "/":
             self._send(404, _page(_sheet("<h1>404</h1>")))
             return
@@ -324,6 +331,23 @@ def _done_page():
     ))
 
 
+def _page_is_up(port):
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex((HOST, port)) == 0
+
+
+def _page_comes_up(port, wait=5.0):
+    """The child binds asynchronously; give it a moment before deciding it failed."""
+    deadline = time.monotonic() + wait
+    while True:
+        if _page_is_up(port):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
 def maybe_prompt():
     """Pop the page once per day while it still has an unfilled field. Never raises."""
     try:
@@ -336,11 +360,9 @@ def maybe_prompt():
             return
         # A page already holding the port (ours from earlier, or a stale one) would make the
         # child fail to bind, so probe first and keep today's prompt for when the port is free.
-        with socket.socket() as probe:
-            probe.settimeout(0.5)
-            port = int(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT))
-            if probe.connect_ex((HOST, port)) == 0:
-                return
+        port = int(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT))
+        if _page_is_up(port):
+            return
         creds.STORE_DIR.mkdir(parents=True, exist_ok=True)
         marker.write_text(today, encoding="utf-8")
         detached = ({"creationflags": subprocess.CREATE_NO_WINDOW}
@@ -348,11 +370,25 @@ def maybe_prompt():
         # Silent and detached: the gateway's stdout is the MCP protocol channel, and the page
         # has to outlive a gateway restart. CREATE_NO_WINDOW, not DETACHED_PROCESS: measured, the
         # latter still gives the child a visible console window, empty because stdio is DEVNULL.
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve())],
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                          "--idle-timeout", str(IDLE_TIMEOUT)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          close_fds=True, **detached)
+        # A child that never binds (port taken in the race, interpreter missing) must not spend
+        # today's prompt, so take the marker back when nothing came up.
+        if not _page_comes_up(port):
+            marker.unlink(missing_ok=True)
     except Exception:
         pass
+
+
+def _idle_watchdog(server, timeout):
+    """Shut the page down once it has gone unused for `timeout` seconds."""
+    while True:
+        time.sleep(min(timeout, 5.0))
+        if time.monotonic() - server.last_request > timeout:
+            server.shutdown()
+            return
 
 
 def main(argv=None):
@@ -361,12 +397,17 @@ def main(argv=None):
                         default=int(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT)))
     parser.add_argument("--no-browser", action="store_true",
                         help="print the URL only; do not open a browser")
+    parser.add_argument("--idle-timeout", type=float, default=0.0,
+                        help="exit after this many seconds without a request (0 = never)")
     args = parser.parse_args(argv)
     try:
         server = SetupServer(args.port)
     except SetupError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if args.idle_timeout > 0:
+        threading.Thread(target=_idle_watchdog, args=(server, args.idle_timeout),
+                         daemon=True).start()
     url = f"http://{HOST}:{server.server_address[1]}/?token={server.token}"
     print(url, flush=True)
     if not args.no_browser:

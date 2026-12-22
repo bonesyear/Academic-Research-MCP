@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -19,6 +20,18 @@ def _free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+class IdleTimeout(unittest.TestCase):
+    def test_page_exits_when_left_unused(self):
+        server = setup.SetupServer(0, token="tok")
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever,
+                                  kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        setup._idle_watchdog(server, 0.2)
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
 
 
 class DailyPrompt(unittest.TestCase):
@@ -37,6 +50,9 @@ class DailyPrompt(unittest.TestCase):
         popen = mock.patch.object(setup.subprocess, "Popen")
         self.popen = popen.start()
         self.addCleanup(popen.stop)
+        comes_up = mock.patch.object(setup, "_page_comes_up", return_value=True)
+        self.comes_up = comes_up.start()
+        self.addCleanup(comes_up.stop)
 
     def test_pops_once_per_day_while_a_field_is_missing(self):
         setup.maybe_prompt()
@@ -74,6 +90,16 @@ class DailyPrompt(unittest.TestCase):
                              {"ACADEMIC_SETUP_PORT": str(holder.getsockname()[1])}, clear=True):
             setup.maybe_prompt()
         self.popen.assert_not_called()
+        self.assertFalse((self.store / ".setup_prompted").exists())
+
+    def test_the_auto_spawned_page_gets_an_idle_timeout(self):
+        setup.maybe_prompt()
+        argv, _ = self.popen.call_args
+        self.assertIn("--idle-timeout", argv[0])
+
+    def test_a_child_that_never_binds_does_not_spend_today(self):
+        self.comes_up.return_value = False
+        setup.maybe_prompt()
         self.assertFalse((self.store / ".setup_prompted").exists())
 
     def test_no_pop_when_everything_is_filled(self):

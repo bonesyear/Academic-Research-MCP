@@ -76,13 +76,18 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is None:
             return None
-        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+        old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        # Any scheme/host/port change, not just a new hostname: a same-host downgrade to http
+        # would otherwise still carry the credentials, in plaintext.
+        if (old.scheme, old.netloc) != (target.scheme, target.netloc):
             for name in list(new.headers):
                 if name.lower() in _SECRET_HEADERS:
                     del new.headers[name]
             # ADR-0012 discloses the email to the hosts we call, not to a host they redirect to.
             if CONTACT_EMAIL and "User-agent" in new.headers:
                 new.headers["User-agent"] = USER_AGENT_NO_CONTACT
+            # A Location that keeps the query would carry api_key=/email= to the new origin.
+            new.full_url = _without_secret_params(newurl)
         return new
 
 
@@ -196,6 +201,15 @@ def _body_secret_values(payload):
 
 def redact_url(url):
     return _SECRET_RE.sub(r"\1" + REDACTED, url)
+
+
+def _without_secret_params(url):
+    parts = urllib.parse.urlsplit(url)
+    pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    if not any(name.lower() in _SECRET_PARAMS for name, _ in pairs):
+        return url
+    kept = urllib.parse.urlencode([(n, v) for n, v in pairs if n.lower() not in _SECRET_PARAMS])
+    return urllib.parse.urlunsplit(parts._replace(query=kept))
 
 
 def _secret_values(url, headers, payload=None):
@@ -317,6 +331,9 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
             # Some upstreams report a failure inside a 200 body (NCBI's XML <ERROR>, an HTML
             # rate-limit page). The caller owns that predicate; the transport keeps the retry.
             message = reject(data) if reject is not None else None
+            if message:
+                # The predicate reads the raw body, so its message can echo a credential we sent.
+                message = _scrub(message, secrets)
             if not message:
                 return data, status
             last_message, last_status = message, status
