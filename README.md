@@ -1,11 +1,23 @@
 # academic-research
 
-一个 MCP 网关，把 13 个学术检索源统一到一个入口：论文与作者检索、DOI 元数据、引文网络、数据集发现、合法开放获取全文，以及通用网络搜索。
+面向学术问答与文献调研的 MCP 网关：一句自然语言问题，自动规划检索路由与调用预算，跨 11 个学术库（OpenAlex、PubMed、arXiv、S2 等）+ 2 个网页搜索源查文献、追引用、取合法开放全文。58 个工具，零 API key 可启动、缺 key 给申请指引，纯 Python 无需 Node。pip install academic-research 即装即用。
 
-- 13 个后端、56 个后端工具，外加 2 个网关工具（`academic_route` 规划、`academic_status` 状态）
-- **零凭据即可安装启动**：安装包内不含任何 key 或邮箱
+- 11 个学术数据源 + 2 个网页搜索源（共 13 个后端）：56 个后端工具，外加 2 个网关工具（`academic_route` 规划、`academic_status` 状态）
+- **零凭据即可安装启动**：安装包内不含任何 key 或邮箱；论文与作者检索、DOI 元数据、引文网络、数据集发现、合法开放获取全文一站接入
 - 纯 Python，**不需要 Node / npx / npm 缓存**
 - 缺少必填凭据的源会返回结构化的「未配置」结果（含申请入口与配置命令），而不是上游失败或空结果
+
+**English overview:** MCP gateway for evidence-grounded academic research: route natural-language questions across 11 scholarly APIs (OpenAlex, PubMed, arXiv, S2...) + 2 web search sources with budget guardrails, citation tracking and open-access full text. 58 tools, zero API keys needed, pure Python. pip install academic-research
+
+## 能做什么
+
+典型闭环：先调 `academic_route` 生成离线检索计划（主/备数据源、`max_calls` / `max_backends` 调用预算、停止条件）→ 按计划调用后端检索、引文与全文工具 → 基于真实返回作答，并区分证据层级（题录元数据 / 摘要 / 全文段落），而不是让 agent 无差别在所有源上各搜一遍。
+
+- **摸清一个方向**：跨 OpenAlex / Semantic Scholar / PubMed / arXiv 等找代表文献、追被引与相关引用，区分预印本与正式发表版本。
+- **核对一个论断**：拿到 PMID / PMCID 后用 `pubmed_fetch_fulltext` 读取 PMC 开放全文，用 `sections` / `max_sections` 定向读取指定章节，核对原文实验数字与摘要是否一致。
+- **查开放获取与配套材料**：通过 Unpaywall / OpenAIRE 查合法开放获取位置与状态，通过 Europe PMC 查全文与预印本信息，通过 DataCite 发现相关数据集，用 Crossref / OpenCitations 补齐 DOI 与引文关系。
+
+版本变更记录见 [CHANGELOG.md](https://github.com/bonesyear/Academic-Research-MCP/blob/main/CHANGELOG.md) 与 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)（含每次发版的验证摘要）。
 
 ## 环境要求
 
