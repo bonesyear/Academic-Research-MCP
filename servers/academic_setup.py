@@ -32,6 +32,10 @@ DEFAULT_PORT = 8765
 # is using it; a manually started page has no such limit.
 IDLE_TIMEOUT = 1800
 MAX_BODY = 64 * 1024
+# Off switches for the daily prompt: a persistent marker written from the page, and an env var
+# for headless setups that never open the page. Both turn it off; neither can override the other.
+PROMPT_OFF_MARKER = ".setup_prompt_disabled"
+PROMPT_ENV = "ACADEMIC_SETUP_PROMPT"
 LOOPBACK_CLIENTS = ("127.0.0.1", "::1")
 
 # Self-contained by design: a loopback page must not fetch fonts or styles from anywhere.
@@ -167,6 +171,15 @@ class SetupHandler(BaseHTTPRequestHandler):
             self._send(403, _page(_sheet(
                 "<h1>403</h1><p>token 缺失或不符；该页面已失效，请重新运行 setup 命令。</p>")))
             return
+        action = (params.get("action") or [""])[0]
+        if action in ("prompt_off", "prompt_on"):
+            # The switch action never carries credential fields and never burns the token.
+            if sorted(params) != ["action", "token"]:
+                self._send(400, _page(_sheet("<h1>400</h1><p>不支持的字段。</p>")))
+                return
+            notice = _set_prompt_disabled(action == "prompt_off")
+            self._send(200, _form_page(self.server.token, notice))
+            return
         allowed = set(creds.writable_names())
         unknown = sorted(k for k in params if k not in allowed and k != "token")
         if unknown:
@@ -253,7 +266,29 @@ def _row(info, state):
     )
 
 
-def _form_page(token):
+def _prompt_section(token):
+    off_by_env = _prompt_off_by_env()
+    off = _prompt_disabled()
+    state = ("当前：<strong>已关闭</strong>" if off else
+             "当前：<strong>开启</strong>（只要还有未填写的字段，每天第一次调用工具时自动打开本页一次）")
+    if off_by_env:
+        control = ('<p class="note">环境变量 <code>' + PROMPT_ENV
+                   + '=0</code> 正在强制关闭，页面按钮不会改变它。</p>')
+    else:
+        action, label = (("prompt_on", "重新开启每日提醒") if off
+                         else ("prompt_off", "不再自动弹出"))
+        control = ('<form method="post" action="/">'
+                   '<input type="hidden" name="token" value="' + _esc(token) + '">'
+                   '<input type="hidden" name="action" value="' + action + '">'
+                   '<div class="actions"><button type="submit">' + label + "</button></div></form>")
+    return ('<section class="block"><h2 class="block__title">每日自动弹页'
+            "<span>只控制提醒，不影响凭据</span></h2><div class=\"card card--pad\"><p>" + state
+            + "</p>" + control
+            + '<p class="note">无浏览器环境可在连接器里设环境变量 <code>' + PROMPT_ENV
+            + "=0</code> 关闭自动弹页。</p></div></section>")
+
+
+def _form_page(token, notice=""):
     states = creds.availability({name: name for name in creds.SOURCES})
     groups = {"must": [], "opt": [], "free": []}
     for name in creds.SOURCES:
@@ -286,7 +321,9 @@ def _form_page(token):
         '<p class="tally">已配置 <b>' + f"{ready}/{len(counted)}" + "</b> · 必需 <b>"
         + f"{must_ready}/{len(must)}" + "</b> · 可选 <b>" + f"{opt_ready}/{len(opt)}"
         + "</b></p></header>"
-        '<form method="post" action="/">'
+        + ('<p class="tally">' + _esc(notice) + "</p>" if notice else "")
+        + _prompt_section(token)
+        + '<form method="post" action="/">'
         '<input type="hidden" name="token" value="' + _esc(token) + '">'
         '<section class="block"><h2 class="block__title">Contact email<span>可选</span></h2>'
         '<div class="card card--pad"><label class="field"><span class="field__name">'
@@ -331,6 +368,29 @@ def _done_page():
     ))
 
 
+def _prompt_off_by_env():
+    return os.environ.get(PROMPT_ENV, "").strip().lower() in ("0", "false", "no", "off")
+
+
+def _prompt_off_path():
+    return creds.STORE_DIR / PROMPT_OFF_MARKER
+
+
+def _prompt_disabled():
+    return _prompt_off_by_env() or _prompt_off_path().exists()
+
+
+def _set_prompt_disabled(off):
+    if off:
+        creds.STORE_DIR.mkdir(parents=True, exist_ok=True)
+        _prompt_off_path().write_text("off\n", encoding="utf-8")
+        return "已关闭每日自动弹页；本页与凭据不受影响，想恢复时点「重新开启每日提醒」。"
+    _prompt_off_path().unlink(missing_ok=True)
+    if _prompt_off_by_env():
+        return "已清除页面上的关闭标记，但环境变量 " + PROMPT_ENV + " 仍强制关闭自动弹页。"
+    return "已重新开启每日自动弹页。"
+
+
 def _page_is_up(port):
     with socket.socket() as probe:
         probe.settimeout(0.5)
@@ -349,8 +409,10 @@ def _page_comes_up(port, wait=5.0):
 
 
 def maybe_prompt():
-    """Pop the page once per day while it still has an unfilled field. Never raises."""
+    """Pop the page once per day while a field is unfilled, unless switched off. Never raises."""
     try:
+        if _prompt_disabled():
+            return
         states = creds.availability({name: name for name in creds.SOURCES})
         if all(entry["state"] == "ready" for entry in states.values()):
             return

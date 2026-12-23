@@ -112,6 +112,29 @@ class DailyPrompt(unittest.TestCase):
             setup.maybe_prompt()
         self.popen.assert_not_called()
 
+    def test_env_var_turns_the_prompt_off_without_spending_the_day(self):
+        for value in ("0", "false", "OFF", "no"):
+            with self.subTest(value=value), mock.patch.dict(
+                    "os.environ", {setup.PROMPT_ENV: value}, clear=False):
+                setup.maybe_prompt()
+        self.popen.assert_not_called()
+        self.assertFalse((self.store / ".setup_prompted").exists())
+
+    def test_env_var_set_to_a_truthy_value_still_prompts(self):
+        with mock.patch.dict("os.environ", {setup.PROMPT_ENV: "1"}, clear=False):
+            setup.maybe_prompt()
+        self.assertEqual(self.popen.call_count, 1)
+
+    def test_persistent_marker_turns_the_prompt_off_until_cleared(self):
+        setup._set_prompt_disabled(True)
+        setup.maybe_prompt()
+        self.popen.assert_not_called()
+        self.assertFalse((self.store / ".setup_prompted").exists())
+
+        setup._set_prompt_disabled(False)
+        setup.maybe_prompt()
+        self.assertEqual(self.popen.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

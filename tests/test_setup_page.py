@@ -174,5 +174,58 @@ class PageContent(PageCase):
         self.assertIn(str(creds.STORE_PATH), page)
 
 
+class PromptSwitch(PageCase):
+    def test_page_offers_the_switch(self):
+        _, page = self.request("GET", f"/?token={TOKEN}")
+        self.assertIn("不再自动弹出", page)
+        self.assertIn('name="action"', page)
+
+    def test_turning_off_writes_only_the_marker_and_keeps_the_page_open(self):
+        status, page = self.request("POST", "/", self.form(token=TOKEN, action="prompt_off"))
+        self.assertEqual(status, 200)
+        self.assertIn("已关闭每日自动弹页", page)
+        self.assertIn("重新开启每日提醒", page)
+        self.assertTrue((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+        self.assertEqual(creds.load(), {})
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+
+        with mock.patch.object(setup.subprocess, "Popen") as popen:
+            setup.maybe_prompt()
+        popen.assert_not_called()
+
+        status, page = self.request("POST", "/", self.form(token=TOKEN, action="prompt_on"))
+        self.assertEqual(status, 200)
+        self.assertIn("已重新开启每日自动弹页", page)
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_switch_cannot_be_combined_with_credential_fields(self):
+        status, _ = self.request(
+            "POST", "/", self.form(token=TOKEN, action="prompt_off", CORE_API_KEY="v"))
+        self.assertEqual(status, 400)
+        self.assertEqual(creds.load(), {})
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_switch_requires_the_token(self):
+        status, _ = self.request("POST", "/", self.form(action="prompt_off"))
+        self.assertEqual(status, 403)
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_env_var_off_is_shown_honestly_and_never_cleared_by_the_page(self):
+        with mock.patch.dict("os.environ", {setup.PROMPT_ENV: "0"}, clear=False):
+            _, page = self.request("GET", f"/?token={TOKEN}")
+            self.assertIn("正在强制关闭", page)
+            self.assertNotIn(">不再自动弹出<", page)
+            status, _ = self.request(
+                "POST", "/", self.form(token=TOKEN, action="prompt_on"))
+            self.assertEqual(status, 200)
+            self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_saving_credentials_does_not_change_the_switch(self):
+        status, _ = self.request("POST", "/", self.form(token=TOKEN, CORE_API_KEY="v"))
+        self.assertEqual(status, 200)
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
