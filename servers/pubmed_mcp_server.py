@@ -41,7 +41,7 @@ SUBSCRIPT = {"0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "�
 
 DOI_RE = re.compile(r"^10\.")
 PMID_RE = re.compile(r"^\d+$")
-PMCID_RE = re.compile(r"^PMC?(\d+)$", re.IGNORECASE)
+PMCID_RE = re.compile(r"^PMC(\d+)$", re.IGNORECASE)
 DATE_RE = re.compile(r"^$|^\d{4}([/\-.]\d{1,2}([/\-.]\d{1,2})?)?$")
 NCBI_DATE_RE = re.compile(r"^(\d{4})(?:\s+([A-Za-z]{3})(?:[/-][A-Za-z]{3})?(?:\s+(\d{1,2}))?)?$")
 MONTHS = {"Jan": "01", "Feb": "02", "Mar": "03", "Apr": "04", "May": "05", "Jun": "06",
@@ -67,11 +67,13 @@ MESH_EMPTY_NOTICE = ('No MeSH descriptors matched "{query}". Try `pubmed_spell_c
                      'free-text discovery against article metadata.')
 
 SORTS = ("relevance", "pub_date", "author", "journal")
+SORT_PARAM = {"journal": "JournalName"}
 DATE_TYPES = ("pdat", "mdat", "edat")
 SPECIES = ("humans", "animals")
 RELATIONSHIPS = ("similar", "cited_by", "references")
 ID_TYPES = ("pmcid", "pmid", "doi")
 CITATION_STYLES = ("apa", "mla", "bibtex", "ris")
+FULLTEXT_CHAR_BUDGET = 200_000
 BIBTEX_ENTRY_TYPE = {"Book": "book", "Book Chapter": "inbook", "Preprint": "misc"}
 RIS_REFERENCE_TYPE = {"Book": "BOOK", "Book Chapter": "CHAP", "Preprint": "GEN"}
 
@@ -144,6 +146,12 @@ def _clean(value):
     return CONTROL_RE.sub(" ", value).strip() if isinstance(value, str) else value
 
 
+def _phrase(value):
+    """A filter value enters the query as one quoted phrase, so an operator inside it cannot
+    rewrite the query; a quote cannot be escaped inside a phrase, so it is dropped."""
+    return str(value).replace('"', "")
+
+
 def _quoted(value):
     return urllib.parse.quote(value, safe="!~*'()")
 
@@ -159,9 +167,11 @@ def _parse_xml(text):
     return ET.fromstring(DOCTYPE_RE.sub("", text), parser=ET.XMLParser(target=_NoDoctypeBuilder()))
 
 
-def _section(root, tag):
-    """E-utilities wrap their payload in a root element of the same name, so look at the root too."""
-    return root if root.tag == tag else root.find(tag)
+def _require_root(root, tag, label):
+    """E-utilities wrappers are fixed per endpoint; a wrong root is a malformed response."""
+    if root.tag != tag:
+        raise ValueError(f"Invalid {label} response from NCBI: missing {tag}")
+    return root
 
 
 def _sanitize_ncbi_error(message):
@@ -229,9 +239,7 @@ def _eutils(endpoint, params, *, use_post=False, parse="xml"):
 
 
 def _esearch(params):
-    result = _section(_eutils("esearch", params), "eSearchResult")
-    if result is None:
-        return {"count": 0, "idList": [], "queryKey": None, "webEnv": None, "queryTranslation": None}
+    result = _require_root(_eutils("esearch", params), "eSearchResult", "ESearch")
     return {
         "count": _int(_own(result.find("Count"))),
         "idList": [_s(node) for node in result.findall("IdList/Id")],
@@ -242,6 +250,11 @@ def _esearch(params):
 
 
 def _id_convert(ids, idtype=None):
+    # The converter takes a comma-separated list, so a comma inside an id would be read as a
+    # second id; refuse instead of submitting the wrong request.
+    for value in ids:
+        if "," in str(value):
+            raise ValueError(f"id must not contain a comma: {value!r}")
     params = [("tool", TOOL_IDENTIFIER), ("email", _email()), ("ids", ",".join(ids)),
               ("format", "json")]
     if idtype:
@@ -250,6 +263,13 @@ def _id_convert(ids, idtype=None):
     data = fetch(f"{IDCONV_URL}?{query}", headers={"Accept": "application/json"}, retry=RETRY,
                  reject=_reject)
     parsed = json.loads(data.decode("utf-8", "replace") if isinstance(data, bytes) else data)
+    if not isinstance(parsed, dict):
+        raise ValueError("Invalid ID Converter response from NCBI")
+    status = parsed.get("status")
+    if status is not None and status != "ok":
+        raise ValueError(f"ID Converter returned an error: {parsed.get('message') or status}")
+    if "records" not in parsed:
+        raise ValueError("Invalid ID Converter response from NCBI: missing records")
     return parsed.get("records") or []
 
 
@@ -424,8 +444,8 @@ def _article(node, include_mesh=True, include_grants=False):
     if journal_info is not None:
         record["journalInfo"] = journal_info
     publication_types = [value for value in
-                         (_s(n) for n in article.findall("PublicationTypeList/PublicationType")
-                          if article is not None) if value]
+                         (_s(n) for n in (article.findall("PublicationTypeList/PublicationType")
+                                          if article is not None else [])) if value]
     if publication_types:
         record["publicationTypes"] = publication_types
     keyword_lists = (medline.findall("KeywordList") if medline is not None else []) or \
@@ -725,6 +745,35 @@ def _jats_sections(body):
     return sections
 
 
+def _cap_section(section, budget):
+    """Copy a section tree, truncating text depth-first so it uses at most budget characters."""
+    used, truncated = 0, False
+    result = {key: value for key, value in section.items() if key not in ("text", "subsections")}
+    text = section.get("text") or ""
+    if len(text) > budget:
+        result["text"] = text[:budget]
+        used, budget, truncated = budget, 0, True
+    else:
+        result["text"] = text
+        used = len(text)
+        budget -= used
+    kept = []
+    for child in section.get("subsections") or []:
+        if truncated or budget <= 0:
+            truncated = True
+            break
+        capped, child_used, child_truncated = _cap_section(child, budget)
+        used += child_used
+        budget -= child_used
+        kept.append(capped)
+        if child_truncated:
+            truncated = True
+            break
+    if kept:
+        result["subsections"] = kept
+    return result, used, truncated
+
+
 def _jats_references(back):
     ref_list = back.find("ref-list") if back is not None else None
     results = []
@@ -753,8 +802,8 @@ def _pmc_article(node):
     article_meta = front.find("article-meta") if front is not None else None
     journal_meta = front.find("journal-meta") if front is not None else None
     raw_pmc_id = _jats_article_id(article_meta, "pmcid") or _jats_article_id(article_meta, "pmc-uid") or ""
-    pmc_id = raw_pmc_id if raw_pmc_id.upper().startswith("PMC") else f"PMC{raw_pmc_id}"
-    record = {"pmcId": pmc_id}
+    pmc_id = (raw_pmc_id if raw_pmc_id.upper().startswith("PMC") else f"PMC{raw_pmc_id}") if raw_pmc_id else ""
+    record = {"pmcId": pmc_id} if pmc_id else {}
     pmid = _jats_article_id(article_meta, "pmid")
     if pmid:
         record["pmid"] = pmid
@@ -768,8 +817,8 @@ def _pmc_article(node):
     if authors:
         record["authors"] = authors
     affiliations = [value for value in
-                   (_jats(node_aff) for node_aff in article_meta.findall("aff")
-                    if article_meta is not None) if value]
+                   (_jats(node_aff) for node_aff in (article_meta.findall("aff")
+                                                     if article_meta is not None else [])) if value]
     if affiliations:
         record["affiliations"] = affiliations
     journal = _jats_journal(journal_meta, article_meta)
@@ -792,7 +841,8 @@ def _pmc_article(node):
         record["references"] = references
     if node.get("article-type"):
         record["articleType"] = node.get("article-type")
-    record["pmcUrl"] = f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmc_id}/"
+    if pmc_id:
+        record["pmcUrl"] = f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmc_id}/"
     if pmid:
         record["pubmedUrl"] = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
     return record
@@ -853,7 +903,7 @@ def _author_apa(author):
         return author["collectiveName"]
     last = author.get("lastName") or ""
     initials = author.get("initials")
-    if initials is None:
+    if not initials:
         parts = [part for part in re.split(r"[\s-]+", author.get("firstName") or "") if part]
         initials = " ".join(f"{part[0]}." for part in parts) if parts else None
     if not initials:
@@ -1086,12 +1136,23 @@ def _require_choice(value, choices, name):
     return value
 
 
+def _filter_phrases(values, name):
+    _require_range(len(values), 1, 50, name)
+    phrases = [_phrase(_clean(value)) for value in values]
+    if any(not value for value in phrases):
+        raise ValueError(f"{name} must not contain empty values")
+    return phrases
+
+
 def _search_notice(total, pmid_count, offset, has_filters):
     if total == 0:
         return FILTERED_NOTICE if has_filters else NO_RESULT_NOTICE
-    if pmid_count == 0 and offset > 0 and offset >= total:
-        return (f"Offset {offset} exceeds totalFound ({total}). Reset offset to 0 or reduce it "
-                f"below {total} to page through results.")
+    if pmid_count == 0:
+        if offset > 0 and offset >= total:
+            return (f"Offset {offset} exceeds totalFound ({total}). Reset offset to 0 or reduce it "
+                    f"below {total} to page through results.")
+        return (f"NCBI returned no IDs on this page although totalFound is {total} "
+                f"(offset {offset}). Retry the same offset or reduce it.")
     return None
 
 
@@ -1146,6 +1207,8 @@ def pubmed_search_articles(
                 raise ValueError(f"Invalid date: {value}. Use YYYY, YYYY/MM, YYYY/MM/DD or empty.")
 
         effective = _clean(query)
+        if not effective:
+            raise ValueError("query must not be empty")
         applied = {}
         if min_date and max_date:
             low = min_date.strip().replace("-", "/").replace(".", "/")
@@ -1153,22 +1216,31 @@ def pubmed_search_articles(
             applied["dateRange"] = {"minDate": low, "maxDate": high, "dateType": date_type}
             effective += f" AND ({low}[{date_type}] : {high}[{date_type}])"
         if publication_types:
-            types = [_clean(value) for value in publication_types]
+            types = _filter_phrases(publication_types, "publication_types")
             applied["publicationTypes"] = types
             effective += " AND (" + " OR ".join(f'"{value}"[Publication Type]' for value in types) + ")"
         if author:
-            applied["author"] = _clean(author)
-            effective += f" AND {applied['author']}[Author]"
+            value = _phrase(_clean(author))
+            if not value:
+                raise ValueError("author must not contain empty values")
+            applied["author"] = value
+            effective += f' AND "{value}"[Author]'
         if journal:
-            applied["journal"] = _clean(journal)
-            effective += f' AND "{applied["journal"]}"[Journal]'
+            value = _phrase(_clean(journal))
+            if not value:
+                raise ValueError("journal must not contain empty values")
+            applied["journal"] = value
+            effective += f' AND "{value}"[Journal]'
         if mesh_terms:
-            terms = [_clean(value) for value in mesh_terms]
+            terms = _filter_phrases(mesh_terms, "mesh_terms")
             applied["meshTerms"] = terms
             effective += " AND (" + " AND ".join(f'"{value}"[MeSH Terms]' for value in terms) + ")"
         if language:
-            applied["language"] = _clean(language)
-            effective += f" AND {applied['language']}[Language]"
+            value = _phrase(_clean(language))
+            if not value:
+                raise ValueError("language must not contain empty values")
+            applied["language"] = value
+            effective += f' AND "{value}"[Language]'
         if has_abstract:
             applied["hasAbstract"] = True
             effective += " AND hasabstract[text word]"
@@ -1180,7 +1252,7 @@ def pubmed_search_articles(
             effective += f" AND {species}[MeSH Terms]"
 
         result = _esearch({"db": "pubmed", "term": effective, "retmax": max_results,
-                           "retstart": offset, "sort": sort,
+                           "retstart": offset, "sort": SORT_PARAM.get(sort, sort),
                            "usehistory": "y" if summary_count > 0 else None})
         pmids = result["idList"]
         summaries = []
@@ -1230,8 +1302,7 @@ def pubmed_fetch_articles(pmids: list[str], include_mesh: bool = True,
         ids = [_require_pmid(value) for value in pmids]
         root = _eutils("efetch", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"},
                        use_post=len(ids) >= 100)
-        if root.tag != "PubmedArticleSet":
-            raise ValueError("Invalid EFetch response from NCBI: missing PubmedArticleSet")
+        _require_root(root, "PubmedArticleSet", "EFetch")
         articles = []
         for node in root.findall("PubmedArticle"):
             if node.find("MedlineCitation") is None:
@@ -1263,8 +1334,9 @@ def pubmed_fetch_fulltext(
     pmids are converted to PMC IDs first. Each article carries pmcId, pmid, doi, title, authors,
     affiliations, journal, publicationDate, abstract, keywords, sections (title, label, text,
     subsections) and pmcUrl, plus references when include_references is true. sections filters by
-    section title (case-insensitive substring) and max_sections (1-50) truncates. Articles missing
-    from PMC are reported in unavailablePmcIds; PMIDs without a PMC copy are reported in
+    section title (case-insensitive substring) and max_sections (1-50) truncates. Section text is
+    capped to a 200,000-character per-response budget, with a notice when content is cut. Articles
+    missing from PMC are reported in unavailablePmcIds; PMIDs without a PMC copy are reported in
     unavailable with the reason and, when an open-access copy exists, its sourceUrl."""
     def run():
         if bool(pmcids) == bool(pmids):
@@ -1296,11 +1368,12 @@ def pubmed_fetch_fulltext(
             pmc_ids = [_require_pmcid(value) for value in pmcids]
 
         articles = []
+        remaining_chars = FULLTEXT_CHAR_BUDGET
+        truncated = False
         if pmc_ids:
-            root = _eutils("efetch", {"db": "pmc", "id": ",".join(pmc_ids), "retmode": "xml"},
-                           use_post=len(pmc_ids) > 5)
-            if root.tag != "pmc-articleset":
-                raise ValueError("Invalid PMC EFetch response from NCBI: missing pmc-articleset")
+            root = _require_root(
+                _eutils("efetch", {"db": "pmc", "id": ",".join(pmc_ids), "retmode": "xml"},
+                        use_post=len(pmc_ids) > 5), "pmc-articleset", "PMC EFetch")
             for node in root.findall("article"):
                 record = _pmc_article(node)
                 wanted = [value.lower() for value in sections] if sections else None
@@ -1310,6 +1383,20 @@ def pubmed_fetch_fulltext(
                                           and any(value in section["title"].lower() for value in wanted)]
                 if max_sections is not None:
                     record["sections"] = record["sections"][:max_sections]
+                kept = []
+                for section in record["sections"]:
+                    if remaining_chars <= 0:
+                        truncated = True
+                        break
+                    capped, used, cut = _cap_section(section, remaining_chars)
+                    remaining_chars -= used
+                    kept.append(capped)
+                    if cut:
+                        truncated = True
+                        break
+                if len(kept) < len(record["sections"]):
+                    truncated = True
+                record["sections"] = kept
                 if not include_references:
                     record.pop("references", None)
                 articles.append({"source": "pmc", **record})
@@ -1321,11 +1408,12 @@ def pubmed_fetch_fulltext(
                                     "detail": "Article not in PMC and no contact email is configured"}
                                    for entry in candidates)
             else:
-                _backfill_dois(candidates)
+                backfilled = _backfill_dois(candidates)
                 for entry in candidates:
                     pmid = entry["pmid"]
                     if not entry.get("doi"):
-                        unavailable.append({"pmid": pmid, "reason": "no-doi"})
+                        unavailable.append({"pmid": pmid, "reason": "no-doi" if backfilled
+                                            else "doi-lookup-failed"})
                         continue
                     kind, payload = _unpaywall_resolve(entry["doi"])
                     if kind == "found":
@@ -1342,9 +1430,13 @@ def pubmed_fetch_fulltext(
                         unavailable.append({"pmid": pmid, "reason": "service-error", "detail": payload})
 
         payload = {"articles": articles, "totalReturned": len(articles)}
+        if truncated:
+            payload["notice"] = (f"Full-text sections were truncated to the "
+                                 f"{FULLTEXT_CHAR_BUDGET}-character response budget; use sections "
+                                 f"or max_sections to narrow the request.")
         if unavailable:
             payload["unavailable"] = unavailable
-        returned = {record["pmcId"] for record in articles}
+        returned = {record["pmcId"] for record in articles if record.get("pmcId")}
         missing = [f"PMC{value}" for value in pmc_ids if f"PMC{value}" not in returned]
         if missing:
             payload["unavailablePmcIds"] = missing
@@ -1355,12 +1447,13 @@ def pubmed_fetch_fulltext(
 def _backfill_dois(candidates):
     need = [entry["pmid"] for entry in candidates if not entry.get("doi")]
     if not need:
-        return
+        return True
     try:
         root = _eutils("efetch", {"db": "pubmed", "id": ",".join(need), "retmode": "xml"},
                        use_post=len(need) >= 100)
     except HttpError:
-        return
+        return False
+    _require_root(root, "PubmedArticleSet", "EFetch")
     by_pmid = {}
     for node in root.findall("PubmedArticle"):
         medline = node.find("MedlineCitation")
@@ -1372,6 +1465,7 @@ def _backfill_dois(candidates):
     for entry in candidates:
         if not entry.get("doi") and by_pmid.get(entry["pmid"]):
             entry["doi"] = by_pmid[entry["pmid"]]
+    return True
 
 
 @mcp.tool()
@@ -1387,8 +1481,9 @@ def pubmed_format_citations(pmids: list[str], format: str | list[str] = "apa") -
             raise ValueError("format must name at least one style")
         for style in styles:
             _require_choice(style, CITATION_STYLES, "format")
-        root = _eutils("efetch", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"},
-                       use_post=len(ids) >= 25)
+        root = _require_root(
+            _eutils("efetch", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"},
+                    use_post=len(ids) >= 25), "PubmedArticleSet", "EFetch")
         citations, returned = [], set()
         for node in root.findall("PubmedArticle"):
             if node.find("MedlineCitation") is None:
@@ -1425,7 +1520,7 @@ def pubmed_find_related(pmid: str, relationship: str = "similar", max_results: i
             expected = ("pubmed_pubmed_citedin" if relationship == "cited_by"
                         else "pubmed_pubmed_refs")
             params["linkname"] = expected
-        root = _eutils("elink", params)
+        root = _require_root(_eutils("elink", params), "eLinkResult", "ELink")
         link_set = root.find("LinkSet")
         databases = link_set.findall("LinkSetDb") if link_set is not None else []
         target = next((db for db in databases if _own(db.find("LinkName")) == expected),
@@ -1448,14 +1543,20 @@ def pubmed_find_related(pmid: str, relationship: str = "similar", max_results: i
                 try:
                     summaries = _esummary({"db": "pubmed", "id": source})
                 except HttpError:
-                    summaries = []
+                    summaries = None
                 pmc_id = summaries[0].get("pmcId") if summaries else None
-                payload["notice"] = (
-                    f"No reference list found in PMC for PMID {source} (PMCID {pmc_id})." if pmc_id
-                    else f"Reference lists require the source article to be indexed in PMC. PMID "
-                         f"{source} has no PMCID — references unavailable. Use "
-                         f"pubmed_fetch_articles to inspect the article record, or try "
-                         f"relationship: \"similar\" / \"cited_by\".")
+                if summaries is None:
+                    payload["notice"] = (
+                        f"NCBI esummary failed, so whether PMID {source} is indexed in PMC is "
+                        f"unknown; references are unavailable. Use pubmed_fetch_articles to "
+                        f"inspect the article record, or try relationship: \"similar\" / \"cited_by\".")
+                else:
+                    payload["notice"] = (
+                        f"No reference list found in PMC for PMID {source} (PMCID {pmc_id})." if pmc_id
+                        else f"Reference lists require the source article to be indexed in PMC. PMID "
+                             f"{source} has no PMCID — references unavailable. Use "
+                             f"pubmed_fetch_articles to inspect the article record, or try "
+                             f"relationship: \"similar\" / \"cited_by\".")
             return payload
         if all("score" in entry for entry in found):
             found.sort(key=lambda entry: -entry["score"])
@@ -1486,10 +1587,11 @@ def pubmed_spell_check(query: str) -> str:
         term = _clean(query)
         if len(term) < 2:
             raise ValueError("query must be at least 2 characters")
-        result = _section(_eutils("espell", {"db": "pubmed", "term": term}), "eSpellResult")
-        query_node = result.find("Query") if result is not None else None
+        result = _require_root(_eutils("espell", {"db": "pubmed", "term": term}), "eSpellResult",
+                               "ESpell")
+        query_node = result.find("Query")
         original = _s(query_node) if query_node is not None else term
-        corrected = _s(result.find("CorrectedQuery")) if result is not None else ""
+        corrected = _s(result.find("CorrectedQuery"))
         return {"original": original, "corrected": corrected or original,
                 "hasSuggestion": bool(corrected) and corrected != original}
     return _respond(run)
@@ -1516,7 +1618,9 @@ def pubmed_lookup_mesh(query: str, max_results: int = 10, include_details: bool 
         root = _eutils("esummary", {"db": "mesh", "id": ",".join(ids)})
         docs = root.findall("DocSum")
         if not docs:
-            return {"query": query, "results": [{"meshId": value, "name": value} for value in ids]}
+            return {"query": query, "results": [],
+                    "notice": (f"NCBI returned no MeSH summaries for query {query!r} although "
+                               f"its search matched {len(ids)} descriptor id(s); try again.")}
         results = []
         for doc in docs:
             items = doc.findall("Item")
@@ -1528,8 +1632,9 @@ def pubmed_lookup_mesh(query: str, max_results: int = 10, include_details: bool 
                 if _item_text(scope):
                     record["scopeNote"] = _item_text(scope)
                 entry_terms = [value for value in
-                               (_own(node) for node in terms_item.findall("Item")
-                                if terms_item is not None) if value]
+                               (_own(node) for node in
+                                (terms_item.findall("Item") if terms_item is not None else []))
+                               if value]
                 if entry_terms:
                     record["entryTerms"] = entry_terms
                 tree_numbers = _tree_numbers(items)
@@ -1572,13 +1677,26 @@ def pubmed_lookup_citation(citations: list[Citation]) -> str:
     totalMatched, totalSubmitted and totalWarnings."""
     def run():
         _require_range(len(citations), 1, 25, "citations")
-        prepared = []
+        prepared, seen_keys = [], set()
         for index, citation in enumerate(citations):
             if not (citation.journal or citation.year or citation.volume or citation.first_page
                     or citation.author_name):
                 raise ValueError("Each citation must include at least one bibliographic field "
                                  "(journal, year, volume, first_page, or author_name).")
-            prepared.append((citation, citation.key if citation.key is not None else str(index + 1)))
+            key = citation.key if citation.key is not None else str(index + 1)
+            if not key.strip():
+                raise ValueError("citation key must not be empty")
+            if key in seen_keys:
+                raise ValueError(f"Duplicate citation key: {key!r}; give each citation a unique key")
+            seen_keys.add(key)
+            # ECitMatch is pipe-delimited with CR records: a delimiter inside a field shifts every
+            # later field and mislabels the result, so refuse rather than match the wrong paper.
+            for name, value in (("journal", citation.journal), ("year", citation.year),
+                                ("volume", citation.volume), ("first_page", citation.first_page),
+                                ("author_name", citation.author_name), ("key", key)):
+                if value is not None and any(ch in str(value) for ch in "|\r\n"):
+                    raise ValueError(f"citation field {name!r} must not contain '|' or a line break")
+            prepared.append((citation, key))
         bdata = "\r".join(
             f"{citation.journal or ''}|{citation.year or ''}|{citation.volume or ''}|"
             f"{citation.first_page or ''}|{citation.author_name or ''}|{key}|"

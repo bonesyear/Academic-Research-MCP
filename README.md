@@ -83,6 +83,13 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 凭据写入用户级目录 `~/.academic-research/credentials.json`，**不在安装目录内**，因此升级或重装不会覆盖，也不会随包分发。保存后需要重启 MCP 连接器才生效。
 
+### 每日自动弹页与关闭开关
+
+只要还有未填写的字段（含只影响速率的可选字段），网关会在每天第一次调用工具时自动打开配置页提醒一次；全部就绪后不再弹出。想彻底关掉可任选其一：
+
+- **页面开关**：配置页顶部「不再自动弹出」，只写标记文件 `~/.academic-research/.setup_prompt_disabled`，不影响凭据、不关闭当前页面；再点「重新开启每日提醒」即恢复。
+- **环境变量**：给网关设 `ACADEMIC_SETUP_PROMPT=0`（也接受 `false` / `no` / `off`），适合无浏览器环境。它强制关闭，优先级高于页面开关，页面会如实显示「正在强制关闭」。
+
 ## 各源与申请入口
 
 | 源 | 凭据 | 是否必需 | 申请入口 |
@@ -109,6 +116,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 - 默认**不强制**：`ACADEMIC_ROUTE_ENFORCE=0`，可按需直接调用后端工具。
 - 设为 `ACADEMIC_ROUTE_ENFORCE=1` 后，每个后端工具都必须携带已注册的 `plan_id`，回退后端还需非空 `route_reason`；超出计划 `max_backends`（去重后端数）或服务端绑定的 `max_calls`（总调用数）的调用会在发往上游之前被拒绝。
+- 预算在七道 pre-dispatch 门禁**之后**记账：通过门禁但因缺凭据返回 `unconfigured` 或因启动后新存凭据返回 `restart_required` 的调用同样消耗 `max_calls`（防止靠旧状态绕过预算）。注册表是进程内 **128 项 LRU**：同一 `plan_id` 在未被淘汰时重注册不清零预算；被淘汰的 `plan_id` 一律判为无效，绝不静默重新放行。
 
 ## 环境变量
 
@@ -118,7 +126,24 @@ python <安装目录>/academic_research/servers/academic_setup.py
 | `ACADEMIC_GATEWAY_STARTUP_TIMEOUT` | `60` | 后端进程启动超时（秒） |
 | `ACADEMIC_GATEWAY_CALL_TIMEOUT` | `120` | 单次工具调用超时（秒） |
 | `ACADEMIC_ROUTE_ENFORCE` | `0` | 设为 `1` 开启 plan_id 门禁 |
+| `ACADEMIC_SETUP_PROMPT` | 未设置（开启） | 设为 `0` / `false` / `no` / `off` 关闭每日自动弹页（优先级高于页面开关）；设置页按钮写入 `~/.academic-research/.setup_prompt_disabled` 同样可关闭 |
+| `ACADEMIC_SETUP_PORT` | `8765` | 设置页监听端口（`1`–`65535` 整数；非法值在弹页时回退 `8765`，命令行 `--port` 非法则直接报错） |
 | `PYTHONUTF8` | — | 建议设为 `1`，避免 Windows 下的编码问题 |
+
+每日弹页在仍有未配置项时每天首次调用工具唤起一次临时设置页（自动唤起的页面闲置 `1800` 秒自动退出；手动 `python servers/academic_setup.py` 启动默认不超时，填完保存后 token 立即失效并关闭服务）。浏览器未能自动打开时，页面会把带 token 的完整 URL 以 `0600` 权限写入 `~/.academic-research/setup_url.txt`（服务关闭时删除），供无头/远程桌面手动打开。
+
+**宿主连接器覆盖环境变量**：打包清单 `kimi.plugin.json` 在 `mcpServers.academic-research.env` 里固定了 `PYTHONUTF8=1`、`ACADEMIC_GATEWAY_STARTUP_TIMEOUT=300`、`ACADEMIC_GATEWAY_CALL_TIMEOUT=300`。在宿主（如 Qoder 连接器配置）里加环境变量时，把宿主 env 表整体编辑为保留这三项并追加所需变量（例如关闭每日弹页）：
+
+```json
+"env": {
+  "PYTHONUTF8": "1",
+  "ACADEMIC_GATEWAY_STARTUP_TIMEOUT": "300",
+  "ACADEMIC_GATEWAY_CALL_TIMEOUT": "300",
+  "ACADEMIC_SETUP_PROMPT": "0"
+}
+```
+
+弹页子进程由网关以当前解释器分离启动；网关自身每次调用工具都会在后台线程检查一次是否需要弹页，不会在保存凭据后自动重启后端——页面提示的「重启 MCP 连接器」仍然必需。
 
 ## 可选：`vendor/` 离线加速
 

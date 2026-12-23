@@ -174,5 +174,126 @@ class PageContent(PageCase):
         self.assertIn(str(creds.STORE_PATH), page)
 
 
+class PromptSwitch(PageCase):
+    def test_page_offers_the_switch(self):
+        _, page = self.request("GET", f"/?token={TOKEN}")
+        self.assertIn("不再自动弹出", page)
+        self.assertIn('name="action"', page)
+
+    def test_turning_off_writes_only_the_marker_and_keeps_the_page_open(self):
+        status, page = self.request("POST", "/", self.form(token=TOKEN, action="prompt_off"))
+        self.assertEqual(status, 200)
+        self.assertIn("已关闭每日自动弹页", page)
+        self.assertIn("重新开启每日提醒", page)
+        self.assertTrue((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+        self.assertEqual(creds.load(), {})
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+
+        with mock.patch.object(setup.subprocess, "Popen") as popen:
+            setup.maybe_prompt()
+        popen.assert_not_called()
+
+        status, page = self.request("POST", "/", self.form(token=TOKEN, action="prompt_on"))
+        self.assertEqual(status, 200)
+        self.assertIn("已重新开启每日自动弹页", page)
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_switch_cannot_be_combined_with_credential_fields(self):
+        status, _ = self.request(
+            "POST", "/", self.form(token=TOKEN, action="prompt_off", CORE_API_KEY="v"))
+        self.assertEqual(status, 400)
+        self.assertEqual(creds.load(), {})
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_switch_requires_the_token(self):
+        status, _ = self.request("POST", "/", self.form(action="prompt_off"))
+        self.assertEqual(status, 403)
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_env_var_off_is_shown_honestly_and_never_cleared_by_the_page(self):
+        with mock.patch.dict("os.environ", {setup.PROMPT_ENV: "0"}, clear=False):
+            _, page = self.request("GET", f"/?token={TOKEN}")
+            self.assertIn("正在强制关闭", page)
+            self.assertNotIn(">不再自动弹出<", page)
+            status, _ = self.request(
+                "POST", "/", self.form(token=TOKEN, action="prompt_on"))
+            self.assertEqual(status, 200)
+            self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_saving_credentials_does_not_change_the_switch(self):
+        status, _ = self.request("POST", "/", self.form(token=TOKEN, CORE_API_KEY="v"))
+        self.assertEqual(status, 200)
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+
+class Hardening(PageCase):
+    def test_non_ascii_token_is_a_clean_403_and_server_keeps_running(self):
+        self.assertEqual(self.request("GET", "/?token=%C3%A9")[0], 403)
+        status, _ = self.request("POST", "/", f"token=%C3%A9&CORE_API_KEY=v")
+        self.assertEqual(status, 403)
+        self.assertEqual(creds.load(), {})
+        self.assertTrue(self.thread.is_alive())
+        self.assertEqual(self.request("GET", f"/?token={TOKEN}")[0], 200)
+
+    def test_responses_carry_csp_and_frame_denial_headers(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", f"/?token={TOKEN}")
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 200)
+            csp = response.getheader("Content-Security-Policy") or ""
+            self.assertIn("default-src 'none'", csp)
+            self.assertIn("form-action 'self'", csp)
+            self.assertIn("frame-ancestors 'none'", csp)
+            self.assertEqual(response.getheader("X-Frame-Options"), "DENY")
+        finally:
+            conn.close()
+
+    def test_failed_save_returns_500_keeps_token_and_allows_retry(self):
+        with mock.patch.object(creds, "save", side_effect=OSError("disk full")):
+            status, page = self.request("POST", "/", self.form(token=TOKEN, CORE_API_KEY="v"))
+            self.assertEqual(status, 500)
+            self.assertNotIn("disk full", page)
+            self.assertEqual(self.server.token, TOKEN)
+            self.assertTrue(self.thread.is_alive())
+        self.assertEqual(creds.load(), {})
+        status, _ = self.request("POST", "/", self.form(token=TOKEN, CORE_API_KEY="v"))
+        self.assertEqual(status, 200)
+        self.assertEqual(creds.load(), {"CORE_API_KEY": "v"})
+
+    def test_failed_switch_write_returns_500_keeps_token_and_marker_unchanged(self):
+        with mock.patch.object(setup, "_set_prompt_disabled", side_effect=OSError("read-only")):
+            status, _ = self.request("POST", "/", self.form(token=TOKEN, action="prompt_off"))
+        self.assertEqual(status, 500)
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+        self.assertFalse((creds.STORE_DIR / ".setup_prompt_disabled").exists())
+
+    def test_unauthenticated_or_invalid_requests_do_not_refresh_idle_timer(self):
+        self.server.last_request = 12345.0
+        self.assertEqual(self.request("GET", "/?token=wrong")[0], 403)
+        self.assertEqual(self.request("POST", "/", self.form(token="wrong", CORE_API_KEY="v"))[0], 403)
+        self.assertEqual(self.request("POST", "/", content_length=setup.MAX_BODY + 1)[0], 413)
+        self.assertEqual(self.server.last_request, 12345.0)
+        self.assertEqual(self.request("GET", f"/?token={TOKEN}")[0], 200)
+        self.assertGreater(self.server.last_request, 12345.0)
+
+    def test_stalled_body_client_does_not_block_other_clients_or_shutdown(self):
+        stalled = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        self.addCleanup(stalled.close)
+        stalled.sendall(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        b"Content-Length: 600\r\n\r\ntoken=abc")
+        self.assertEqual(self.request("GET", f"/?token={TOKEN}")[0], 200)
+        self.assertTrue(self.thread.is_alive())
+
+    def test_invalid_ports_fail_with_setup_error(self):
+        for bad in (-1, 65536, "abc", "70000", True, 1.5):
+            with self.subTest(port=bad):
+                with self.assertRaises(setup.SetupError):
+                    setup.SetupServer(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,16 +4,25 @@ Pins the NEW behavior: retry set, backoff, Retry-After, strict deadline, typed e
 redaction invariant, shape passthrough, seam purity. urlopen is always stubbed.
 Run: python -m unittest discover -s tests -t . -v   (vendored CPython 3.12)
 """
+import email.message
+import email.utils
+import http.client
+import io
 import json
 import random
 import subprocess
 import sys
+import time
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 from unittest import mock
 
 from tests import http_fakes
 from tests.http_fakes import FakeResponse, http_error, network_error
 
+import academic_common
 import academic_http
 from academic_http import (
     DEFAULT_RETRY, HttpError, RetryPolicy, fetch, fetch_json, redact_url,
@@ -672,6 +681,122 @@ class PostBodyRedaction(unittest.TestCase):
                 self.assertNotIn(secret, err.url)
 
 
+class EnvelopeRedaction(unittest.TestCase):
+    """Invariant A for an error the transport never raised (adapter projection / validation)."""
+
+    def test_generic_exception_message_is_scrubbed(self):
+        secret = "ENVELOPESECRET123456"
+
+        def boom():
+            plain_call([FakeResponse(b'{"ok":true}')],
+                       lambda: fetch_json("https://u.test/x?api_key=" + secret))
+            raise RuntimeError(f"upstream page rejected: {secret}")
+
+        payload = academic_common._respond(boom)
+        self.assertNotIn(secret, payload)
+        self.assertIn("<REDACTED>", payload)
+
+    def test_secrets_are_scoped_to_one_invocation(self):
+        """A value sent by an earlier call must not be redacted out of an unrelated later error."""
+        secret = "EARLIERSECRET123456"
+        plain_call([FakeResponse(b'{"ok":true}')],
+                   lambda: fetch_json("https://u.test/x?api_key=" + secret))
+
+        def boom():
+            raise RuntimeError(f"unrelated failure mentioning {secret}")
+
+        self.assertIn(secret, academic_common._respond(boom))
+
+
+class ResponseCap(unittest.TestCase):
+    def test_oversized_body_is_refused_without_retrying(self):
+        with mock.patch.object(academic_http, "MAX_BODY_BYTES", 16):
+            _, err, calls, _ = plain_call([FakeResponse(b"x" * 64)],
+                                          lambda: fetch_json("https://u.test/x"))
+        self.assertIsNotNone(err)
+        self.assertIn("exceeded", str(err))
+        self.assertFalse(err.retryable)
+        self.assertEqual(len(calls), 1)
+
+    def test_body_at_the_cap_is_returned(self):
+        with mock.patch.object(academic_http, "MAX_BODY_BYTES", 16):
+            got, err, _, _ = plain_call([FakeResponse(b"x" * 16)],
+                                        lambda: fetch("https://u.test/x"))
+        self.assertIsNone(err)
+        self.assertEqual(got, b"x" * 16)
+
+
+class RedirectPolicy(unittest.TestCase):
+    def _req(self):
+        return urllib.request.Request("https://a.test/x", headers={
+            "Authorization": "Bearer SECRET", "x-api-key": "KEYSECRET",
+            "User-Agent": academic_http.USER_AGENT})
+
+    def test_cross_host_drops_credentials_and_contact_email(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {"location": "https://b.test/y"}, "https://b.test/y")
+        self.assertNotIn("Authorization", new.headers)
+        self.assertNotIn("X-api-key", new.headers)
+        self.assertEqual(new.headers["User-agent"], academic_http.USER_AGENT_NO_CONTACT)
+
+    def test_same_host_keeps_them(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {"location": "https://a.test/y"}, "https://a.test/y")
+        self.assertEqual(new.headers["Authorization"], "Bearer SECRET")
+        self.assertEqual(new.headers["User-agent"], academic_http.USER_AGENT)
+
+    def test_scheme_downgrade_strips_credentials(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {"location": "http://a.test/y"}, "http://a.test/y")
+        self.assertNotIn("Authorization", new.headers)
+        self.assertNotIn("X-api-key", new.headers)
+
+    def test_cross_origin_strips_secret_query_params(self):
+        new = academic_http._SafeRedirects().redirect_request(
+            self._req(), None, 302, "Found", {}, "https://b.test/y?api_key=SECRET123&q=keep")
+        self.assertNotIn("api_key", new.full_url)
+        self.assertIn("q=keep", new.full_url)
+
+    def test_chain_past_the_deadline_fails(self):
+        with mock.patch.object(academic_http, "_DEADLINE_AT", 0.0):
+            with self.assertRaises(academic_http.HttpError):
+                academic_http._SafeRedirects().redirect_request(
+                    self._req(), None, 302, "Found", {}, "https://a.test/y")
+
+
+class RetryAfterDate(unittest.TestCase):
+    """Retry-After may be seconds or an HTTP-date; both must bound the wait."""
+
+    def test_http_date_is_honoured(self):
+        when = email.utils.formatdate(time.time() + 7, usegmt=True)
+        _, _, _, slept = recorded_call(
+            [http_error(429, "x", headers={"Retry-After": when})],
+            lambda: fetch_json("https://u.test/x"))
+        delays = [c.args[0] for c in slept.call_args_list]
+        self.assertEqual(len(delays), 2)
+        self.assertTrue(all(6.0 <= delay <= 8.0 for delay in delays), delays)
+
+    def test_unparseable_value_falls_back_to_backoff(self):
+        _, _, _, slept = recorded_call(
+            [http_error(429, "x", headers={"Retry-After": "soon"})],
+            lambda: fetch_json("https://u.test/x"))
+        self.assertEqual([c.args[0] for c in slept.call_args_list], [1, 2])
+
+
+class RejectScrubbing(unittest.TestCase):
+    """A reject() predicate reads the raw body, so its message can echo a credential we sent."""
+
+    def test_reject_message_is_scrubbed(self):
+        secret = "REJECTSECRET1234567"
+        _, err, _, _ = plain_call(
+            [FakeResponse(b"<ERROR>bad key</ERROR>")],
+            lambda: fetch_json("https://u.test/x?api_key=" + secret,
+                               reject=lambda body: "upstream said key " + secret))
+        self.assertIsNotNone(err)
+        self.assertNotIn(secret, str(err))
+        self.assertIn("<REDACTED>", str(err))
+
+
 class RejectedResponse(unittest.TestCase):
     """A 200 body the caller rejects is retried like a 5xx; the caller owns only the predicate."""
 
@@ -799,6 +924,251 @@ class SeamAndIdentity(unittest.TestCase):
                          "0.334 0.334 5.0")
         self.assertEqual(self.run_py(code, {"NCBI_API_KEY": "k", "SEMANTIC_SCHOLAR_API_KEY": "k"}),
                          "0.1 0.1 2.0")
+
+
+class InvariantRedactionRegressions(unittest.TestCase):
+    def test_percent_encoded_secret_echo_in_plain_prose_is_scrubbed(self):
+        secret = "tok+xyz/789=="
+        encoded = urllib.parse.quote(secret, safe="")
+        body = f"upstream rejected value {encoded} during parse"
+        with mock.patch("urllib.request.urlopen", side_effect=http_error(400, body)), \
+             mock.patch("time.sleep"):
+            out = academic_common._respond(
+                lambda: fetch_json(f"https://u.test/x?api_key={urllib.parse.quote(secret, safe='')}"))
+        self.assertNotIn(secret, out)
+        self.assertNotIn(encoded, out)
+        self.assertNotIn(urllib.parse.quote_plus(secret), out)
+        self.assertIn("<REDACTED>", out)
+
+    def test_quoted_secret_echo_keeps_no_tail_and_supports_compact_camel_names(self):
+        cases = [
+            ('{"accessToken": "leak_me_at123"}', "leak_me_at123"),
+            ('{"auth_token": "leak_me_at456"}', "leak_me_at456"),
+            ('{"clientSecret": "leak_me_cs789"}', "leak_me_cs789"),
+            ('{"id_token": "leak_me_id111"}', "leak_me_id111"),
+            ("api%5Fkey=leak_me_enc02", "leak_me_enc02"),
+            ('{"password": "my secret pass"}', "secret pass"),
+            ('{"api_key": "abc,def,ghi"}', "def,ghi"),
+            ("token='quoted tail pass'", "tail pass"),
+        ]
+        for text, fragment in cases:
+            with self.subTest(text=text):
+                scrubbed = academic_http._scrub(text, set())
+                self.assertNotIn(fragment, scrubbed)
+                self.assertIn("<REDACTED>", scrubbed)
+
+    def test_percent_encoded_query_key_and_camel_query_key_redacted_and_collected(self):
+        self.assertEqual(redact_url("https://u.test/x?api%5Fkey=SECRET99&ok=1"),
+                         "https://u.test/x?api%5Fkey=<REDACTED>&ok=1")
+        self.assertEqual(redact_url("https://u.test/x?accessToken=CAMELSECRET1"),
+                         "https://u.test/x?accessToken=<REDACTED>")
+        secret = "CAMELBODYSECRET77"
+        _, err, _, _ = plain_call(
+            [http_error(400, f"upstream echoed {secret} in prose")],
+            lambda: fetch_json("https://u.test/x", method="POST", body={"accessToken": secret}))
+        self.assertIsNotNone(err)
+        self.assertNotIn(secret, str(err))
+
+    def test_respond_scrubs_http_error_message_and_url_against_sent_secrets(self):
+        secret = "respond+secret/99=="
+
+        def boom():
+            plain_call([http_error(400, "bad")],
+                       lambda: fetch_json(f"https://u.test/x?api_key={urllib.parse.quote(secret, safe='')}"))
+            raise HttpError(f"projection failed for {secret} ({urllib.parse.quote(secret, safe='')})",
+                            status=400, url=f"https://u.test/x?api_key={secret}", retryable=False)
+
+        out = academic_common._respond(boom)
+        self.assertNotIn(secret, out)
+        self.assertNotIn(urllib.parse.quote(secret, safe=""), out)
+        self.assertIn("<REDACTED>", out)
+        self.assertIn('"status": 400', out)
+
+
+class TransportRetryRegressions(unittest.TestCase):
+    def test_out_of_range_retry_after_falls_back_to_backoff_and_keeps_429_envelope(self):
+        for raw in ("Wed, 01 Jan 10000 00:00:00 GMT", "9" * 400):
+            with self.subTest(raw=raw[:20]):
+                script = [http_error(429, "slow down", headers={"Retry-After": raw})]
+                _, err, _, slept = plain_call(script, lambda: fetch_json("https://u.test/x"))
+                self.assertIsNotNone(err)
+                self.assertEqual(err.status, 429)
+                self.assertTrue(err.retryable)
+                self.assertEqual([c.args[0] for c in slept.call_args_list], [1, 2])
+
+    def test_retry_after_overflow_http_date_is_robust_to_weird_values(self):
+        self.assertIsNone(academic_http._retry_after({"Retry-After": "Wed, 01 Jan 10000 00:00:00 GMT"}))
+        self.assertIsNone(academic_http._retry_after({"Retry-After": "9" * 400}))
+
+    def test_incomplete_read_is_retried_and_returns_typed_envelope(self):
+        class TruncatedResp(FakeResponse):
+            def __enter__(self):
+                return self
+            def read(self, n=-1):
+                raise http.client.IncompleteRead(b"part", 100)
+
+        ok = FakeResponse(b'{"ok": true}')
+        fake, calls = http_fakes.stub_urlopen([TruncatedResp(b""), ok])
+        with mock.patch("urllib.request.urlopen", fake), mock.patch("time.sleep"):
+            data = fetch("https://u.test/x")
+        self.assertEqual(json.loads(data), {"ok": True})
+        self.assertEqual(len(calls), 2)
+
+        fake, calls = http_fakes.stub_urlopen([TruncatedResp(b"")])
+        with mock.patch("urllib.request.urlopen", fake), mock.patch("time.sleep"):
+            out = academic_common._respond(
+                lambda: fetch_json("https://u.test/x",
+                                   retry=RetryPolicy(attempts=2, backoff_base=0.01, deadline=30)))
+        payload = json.loads(out)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(payload["status"])
+        self.assertTrue(payload["retryable"])
+        self.assertIn("Network error", payload["error"])
+
+    def test_connection_reset_and_http_error_body_read_error_are_typed_and_retryable(self):
+        class ResetResp(FakeResponse):
+            def read(self, n=-1):
+                raise ConnectionResetError("peer reset with token=BODYRESETSECRET")
+
+        secret = "BODYRESETSECRET"
+        fake, calls = http_fakes.stub_urlopen([ResetResp(b"")])
+        with mock.patch("urllib.request.urlopen", fake), mock.patch("time.sleep"):
+            with self.assertRaises(HttpError) as ctx:
+                fetch("https://u.test/x?api_key=" + secret)
+        self.assertIsNone(ctx.exception.status)
+        self.assertTrue(ctx.exception.retryable)
+        self.assertNotIn(secret, str(ctx.exception))
+
+        broken_fp = io.BytesIO(b"err")
+        orig_read = broken_fp.read
+        def fail_read(n=-1):
+            raise http.client.IncompleteRead(b"", 10)
+        broken_fp.read = fail_read
+        http_err = urllib.error.HTTPError("https://u.test/x", 503, "err", {}, broken_fp)
+        fake, calls = http_fakes.stub_urlopen([http_err])
+        with mock.patch("urllib.request.urlopen", fake), mock.patch("time.sleep"):
+            with self.assertRaises(HttpError) as ctx:
+                fetch("https://u.test/x", retry=RetryPolicy(attempts=2, backoff_base=0.01, deadline=30))
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(ctx.exception.status)
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_rejected_throttle_call_reserves_no_phantom_slot(self):
+        with mock.patch.dict(academic_http.HOST_RATES,
+                             {"u.test": academic_http.HostRate(30.0)}, clear=True):
+            academic_http._NEXT_ALLOWED.clear()
+            self.addCleanup(academic_http._NEXT_ALLOWED.clear)
+            throttled_call([(0, FakeResponse({}))], lambda **kw: fetch_json("https://u.test/x", **kw),
+                           deadline=100)
+            after_first = academic_http._NEXT_ALLOWED["u.test"]
+            _, err, calls, sleeps, _ = throttled_call(
+                [(0, FakeResponse({}))], lambda **kw: fetch_json("https://u.test/x", **kw), deadline=5)
+            self.assertIsNotNone(err)
+            self.assertEqual(calls, [])
+            self.assertEqual(academic_http._NEXT_ALLOWED["u.test"], after_first)
+            # Another short-deadline caller is likewise rejected without compounding the next slot.
+            throttled_call([(0, FakeResponse({}))], lambda **kw: fetch_json("https://u.test/x", **kw),
+                           deadline=5)
+            self.assertEqual(academic_http._NEXT_ALLOWED["u.test"], after_first)
+
+
+class _RedirectResponse:
+    def __init__(self, code, location=None, body=b""):
+        self.code = code
+        self.status = code
+        self.msg = "Found" if code in (301, 302, 303, 307, 308) else "OK"
+        self.headers = email.message.Message()
+        if location is not None:
+            self.headers["Location"] = location
+        self._body = body
+        self.read_args = []
+        self.closed = False
+
+    def info(self):
+        return self.headers
+
+    def geturl(self):
+        return "https://a.test/start"
+
+    def read(self, n=-1):
+        self.read_args.append(n)
+        if n is None or n < 0:
+            out, self._body = self._body, b""
+        else:
+            out, self._body = self._body[:n], self._body[n:]
+        return out
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+class _ScriptedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, hops):
+        super().__init__()
+        self.hops = hops  # list of (req_full_url, dict_headers, response_obj)
+        self.seen = []
+
+    def https_open(self, req):
+        self.seen.append((req.full_url, dict(req.headers)))
+        item = self.hops[min(len(self.seen) - 1, len(self.hops) - 1)]
+        resp = item(req) if callable(item) else item
+        return resp
+
+
+class RedirectChainEndToEnd(unittest.TestCase):
+    def _opener(self, handler):
+        # Same composition academic_http installs at import time (build_opener(_SafeRedirects())),
+        # only HTTPSHandler is replaced by a scripted transport — never touches network.
+        return urllib.request.build_opener(academic_http._SafeRedirects(), handler,
+                                          urllib.request.ProxyHandler({}))
+
+    def test_real_opener_follows_redirect_with_bounded_drain_and_cross_origin_scrub(self):
+        r1 = _RedirectResponse(302, location="https://b.test/landing?x=1",
+                               body=b"z" * (1024 * 1024))
+        r2 = _RedirectResponse(200, body=b'{"ok":true}')
+        handler = _ScriptedHTTPSHandler([r1, r2])
+        opener = self._opener(handler)
+        with mock.patch("urllib.request.urlopen", opener.open):
+            got = fetch("https://a.test/start?api_key=QUERYSECRET9&keep=1",
+                        headers={"X-API-Key": "HEADERSECRET9"},
+                        retry=RetryPolicy(attempts=1, deadline=30))
+        self.assertEqual(got, b'{"ok":true}')
+        self.assertEqual(len(handler.seen), 2)
+        self.assertIn("api_key=QUERYSECRET9", handler.seen[0][0])
+        self.assertNotIn("api_key", handler.seen[1][0])
+        self.assertIn("x=1", handler.seen[1][0])
+        hop2_headers = {k.lower(): v for k, v in handler.seen[1][1].items()}
+        self.assertNotIn("x-api-key", hop2_headers)
+        self.assertNotIn("mailto:", hop2_headers.get("user-agent", ""))
+        # stdlib's drain calls fp.read() with no args; our wrapper must pass a finite cap.
+        self.assertTrue(r1.read_args, "redirect body was not drained")
+        self.assertTrue(all(0 <= n <= academic_http.MAX_BODY_BYTES + 1 for n in r1.read_args), r1.read_args)
+        self.assertTrue(r1.closed)
+
+    def test_deadline_expiry_during_redirect_closes_body_and_raises_typed_error(self):
+        r1 = _RedirectResponse(302, location="https://b.test/next", body=b"redirect body")
+        clock = [1000.0]
+
+        def slow_hop(req):
+            clock[0] += 100.0  # response arrives after the 30s call deadline has elapsed
+            return r1
+
+        handler = _ScriptedHTTPSHandler([slow_hop, _RedirectResponse(200, body=b"should not fetch")])
+        opener = self._opener(handler)
+        with mock.patch("time.monotonic", lambda: clock[0]), \
+             mock.patch("urllib.request.urlopen", opener.open):
+            with self.assertRaises(HttpError) as ctx:
+                fetch("https://a.test/start", retry=RetryPolicy(attempts=1, deadline=30))
+        self.assertEqual(len(handler.seen), 1)
+        self.assertTrue(r1.closed)
+        self.assertEqual(ctx.exception.status, 302)
 
 
 if __name__ == "__main__":

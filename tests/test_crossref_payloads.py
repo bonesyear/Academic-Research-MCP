@@ -788,6 +788,137 @@ class MembersAndPrefixes(unittest.TestCase):
         self.assertEqual(payload["prefix"], "10.9999")
 
 
+# --- Reviewed probe regressions ------------------------------------------------------------
+class ReviewedRegressions(unittest.TestCase):
+    def test_200_without_a_message_key_reports_malformed(self):
+        payload, _ = call_json([FakeResponse({"status": "ok"})], cx.search_works, query="x")
+        self.assertEqual(payload["reason"], cx.MALFORMED_RESPONSE)
+
+    def test_malformed_list_message_shapes_are_rejected(self):
+        for message in ({"total-results": 3, "items": None},
+                        {"items": []},
+                        {"total-results": "3", "items": []}):
+            with self.subTest(message=message):
+                payload, _ = call_json([ok(message)], cx.search_works, query="x")
+                self.assertEqual(payload["reason"], cx.MALFORMED_RESPONSE)
+                self.assertNotIn("notice", payload)
+
+    def test_empty_message_on_a_single_record_lookup_is_rejected(self):
+        lookups = (
+            (cx.get_work, ("10.1038/a",), {}),
+            (cx.get_member, (1,), {}),
+            (cx.get_prefix, ("10.1038",), {}),
+            (cx.search_journals, (), {"issn": "0028-0836"}),
+            (cx.search_funders, (), {"funder_doi": "100000001"}),
+        )
+        for fn, args, kwargs in lookups:
+            with self.subTest(tool=fn.__name__):
+                payload, _ = call_json([ok({})], fn, *args, **kwargs)
+                self.assertEqual(payload["reason"], cx.MALFORMED_RESPONSE)
+
+    def test_nested_numeric_superscripts_both_convert(self):
+        self.assertEqual(cx.read_numeric_superscripts("x<sup>1<sup>2</sup></sup>y"),
+                         "x^{1^2}y")
+
+    def test_deep_and_alias_superscript_nesting(self):
+        cases = {
+            "<sup>1<sup>2<sup>3</sup></sup></sup>": "^{1^{2^3}}",
+            "<sup><sup>1<sup>2<sup>3</sup></sup></sup></sup>": "^{^{1^{2^3}}}",
+            "<sup><superscript>1</superscript></sup>": "^{^1}",
+            "<sup>1<sup>2</sup>3</sup>": "^{1^23}",
+            "<sup><sup>1</sup>2</sup>": "^{^12}",
+            "<sup>1</sup><superscript>2</superscript>": "^1^2",
+            "10 <sup>16</sup> GeV": "10^{16} GeV",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(cx.read_numeric_superscripts(raw), expected)
+
+    def test_invalid_outer_superscript_keeps_inner_valid_superscript_conversion(self):
+        self.assertEqual(cx.read_numeric_superscripts("<sup>bad<sup>2</sup></sup>"),
+                         "<sup>bad^2</sup>")
+        self.assertEqual(cx.read_numeric_superscripts("<sup><sup>2</sup>"),
+                         "<sup>^2")
+
+    def test_many_sibling_superscripts_convert_exactly(self):
+        n = 2000
+        raw = "<p>" + "".join(f"x<sup>{i}</sup>" for i in range(n)) + "</p>"
+        expected = "<p>" + "".join(
+            f"x^{i}" if len(str(i)) == 1 else f"x^{{{i}}}" for i in range(n)) + "</p>"
+        self.assertEqual(cx.read_numeric_superscripts(raw), expected)
+
+    def test_inline_markup_does_not_split_a_word(self):
+        self.assertEqual(cx.strip_markup("un<i>believ</i>able", "block"), "unbelievable")
+
+    def test_unmatched_closing_tags_are_processed_by_verdict(self):
+        self.assertEqual(cx.normalize_markup_text("A </i> B"), "A B")
+        self.assertEqual(cx.normalize_markup_text("10 m</sup>"), "10 m")
+
+    def test_null_entries_in_upstream_arrays_do_not_crash(self):
+        raw = {"DOI": "10.1038/a", "title": [None], "container-title": [None],
+               "author": [None], "editor": [None], "funder": [None], "license": [None],
+               "link": [None], "subject": [None], "update-to": [None],
+               "relation": {"is-preprint-of": [None]}}
+        payload, _ = call_json([ok(raw)], cx.get_work, "10.1038/a")
+        self.assertNotIn("error", payload)
+        self.assertNotIn("title", payload)
+        self.assertNotIn("containerTitle", payload)
+
+        references, _ = call_json([ok({"DOI": "10.1038/a", "reference": [None]})],
+                                  cx.get_references, "10.1038/a")
+        self.assertEqual(references["references"], [])
+        self.assertEqual(references["referenceCount"], 0)
+
+        summary, _ = call_json(
+            [ok({"total-results": 1, "items-per-page": 20,
+                 "items": [{"DOI": "10.1038/a", "title": [None], "container-title": [None],
+                            "author": [None]}]})],
+            cx.search_works, query="x")
+        self.assertNotIn("error", summary)
+        self.assertNotIn("title", summary["works"][0])
+        self.assertNotIn("containerTitle", summary["works"][0])
+
+        journal, _ = call_json(
+            [ok({"title": "Nature", "ISSN": ["0028-0836"],
+                 "subjects": [{"name": None}], "issn-type": [None]})],
+            cx.search_journals, issn="0028-0836")
+        self.assertNotIn("error", journal)
+        self.assertNotIn("subjects", journal["journals"][0])
+
+    def test_funder_include_works_without_an_id_says_it_was_skipped(self):
+        payload, calls = call_json(
+            [ok({"total-results": 1, "items": [{"name": "Nameless"}]})],
+            cx.search_funders, query="nameless", include_works=True)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("include_works was requested but skipped", payload["notice"])
+
+    def test_huge_numeric_entity_reference_is_left_as_deposited(self):
+        decimal = "&#" + "1" * 4400 + ";"
+        hexadecimal = "&#x" + "f" * 4400 + ";"
+        self.assertEqual(cx.decode_html_entities(decimal), decimal)
+        self.assertEqual(cx.decode_html_entities(hexadecimal), hexadecimal)
+
+    def test_query_with_issn_or_funder_doi_is_rejected(self):
+        payload, calls = call_json([], cx.search_journals, query="nature", issn="0028-0836")
+        self.assertEqual(calls, [])
+        self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+        payload, calls = call_json([], cx.search_funders, query="nsf",
+                                   funder_doi="100000001")
+        self.assertEqual(calls, [])
+        self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+
+    def test_query_conflict_errors_say_cannot_be_combined_not_ignored(self):
+        payload, calls = call_json([], cx.search_journals, query="nature", issn="0028-0836")
+        self.assertEqual(calls, [])
+        self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+        self.assertIn("cannot be supplied together", payload["error"])
+        payload, calls = call_json([], cx.search_funders, query="nsf",
+                                   funder_doi="100000001")
+        self.assertEqual(calls, [])
+        self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+        self.assertIn("cannot be supplied together", payload["error"])
+
+
 # --- Failure envelope ----------------------------------------------------------------------
 class FailureEnvelope(unittest.TestCase):
     def test_html_body_is_an_upstream_outage(self):

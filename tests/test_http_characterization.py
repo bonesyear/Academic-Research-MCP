@@ -7,6 +7,10 @@ Retry counts / envelope keys / OpenAlex UA are intentionally NOT pinned here (th
 Run: python -m unittest discover -s tests -t . -v   (vendored CPython 3.12)
 """
 import json
+import os
+from pathlib import Path
+import stat
+import tempfile
 import unittest
 import urllib.parse
 from unittest import mock
@@ -282,6 +286,53 @@ class OpenaireFallbackDecision(unittest.TestCase):
         self.assertEqual(payload["authentication"], "anonymous")
         self.assertEqual(len(calls), 1)
         self.assertNotIn("Authorization", calls[0]["headers"])
+
+
+class OpenAIRETokenCache(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cache = Path(self._tmp.name) / "tokens" / "openaire.json"
+        for name, value in (("OPENAIRE_TOKEN_CACHE", str(self.cache)),
+                            ("OPENAIRE_REFRESH_TOKEN", "seed-refresh"),
+                            ("_OPENAIRE_ACCESS", {"token": "", "expires_at": 0})):
+            patcher = mock.patch.object(openaire, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.token_ok = FakeResponse({"access_token": "acc-1", "refresh_token": "rotated-1",
+                                      "expires_in": 600})
+        self.search_ok = FakeResponse({"header": {"total": 0}, "results": []})
+
+    def test_rotated_token_saved_atomically_with_private_mode_and_no_tmp_leftovers(self):
+        payload, calls = call_json([self.token_ok, self.search_ok], openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "token")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8")),
+                         {"refresh_token": "rotated-1"})
+        self.assertEqual(list(self.cache.parent.iterdir()), [self.cache])
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
+
+    def test_unwritable_cache_never_fails_the_token_or_search_and_leaves_no_tmp(self):
+        with mock.patch.object(openaire.os, "replace",
+                               side_effect=PermissionError("read-only cache dir")):
+            payload, calls = call_json([self.token_ok, self.search_ok],
+                                       openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "token")
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(list(self.cache.parent.iterdir()), [])
+
+    def test_failed_replace_preserves_an_existing_cache_file(self):
+        self.cache.parent.mkdir(parents=True)
+        self.cache.write_text(json.dumps({"refresh_token": "previous-refresh"}), encoding="utf-8")
+        with mock.patch.object(openaire.os, "replace",
+                               side_effect=PermissionError("locked file")):
+            payload, _ = call_json([self.token_ok, self.search_ok], openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "token")
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8")),
+                         {"refresh_token": "previous-refresh"})
+        self.assertEqual(list(self.cache.parent.iterdir()), [self.cache])
 
 
 if __name__ == "__main__":

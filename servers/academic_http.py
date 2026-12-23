@@ -1,5 +1,7 @@
 """Deep HTTP transport: a small interface hiding retry, deadline, typed errors and redaction."""
 
+import email.utils
+import http.client
 import json
 import os
 import random
@@ -25,26 +27,56 @@ CONTACT_EMAIL = (
     or os.environ.get("OPENALEX_DEFAULT_EMAIL")
     or ""
 )
+USER_AGENT_NO_CONTACT = "AcademicResearchMCP/1.0"
 USER_AGENT = (
-    f"AcademicResearchMCP/1.0 (mailto:{CONTACT_EMAIL})" if CONTACT_EMAIL else "AcademicResearchMCP/1.0"
+    f"{USER_AGENT_NO_CONTACT} (mailto:{CONTACT_EMAIL})" if CONTACT_EMAIL else USER_AGENT_NO_CONTACT
 )
 PER_ATTEMPT_TIMEOUT = int(os.environ.get("ACADEMIC_TIMEOUT", "60"))
+# shortcut: 32 MB keeps the documented 23.3 MB Crossref page working; raise it if a real
+# upstream needs more.
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 RETRYABLE_STATUS = frozenset({429}) | frozenset(range(500, 600))
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 REDACTED = "<REDACTED>"
 _SECRET_PARAMS = (
-    "api_key", "apikey", "access_token", "refresh_token", "refreshtoken",
-    "authorization", "password", "secret", "token", "email", "key",
+    "api_key", "apikey", "access_token", "auth_token", "refresh_token", "refreshtoken",
+    "client_secret", "id_token", "authorization", "password", "secret", "token", "email", "key",
 )
-_SECRET_RE = re.compile(r"([?&](?:" + "|".join(_SECRET_PARAMS) + r")=)[^&]*", re.IGNORECASE)
+_SECRET_COMPACT_NAMES = frozenset(name.replace("_", "") for name in _SECRET_PARAMS)
+_KEY_SEP = r"(?:[_-]|%5[fF])?"
+_SECRET_KEY_PATTERN = (
+    rf"api{_KEY_SEP}key|access{_KEY_SEP}token|refresh{_KEY_SEP}token|auth{_KEY_SEP}token|"
+    rf"client{_KEY_SEP}secret|id{_KEY_SEP}token|"
+    r"authorization|password|secret|token|email|key"
+)
+_SECRET_RE = re.compile(r"([?&](?:" + _SECRET_KEY_PATTERN + r")=)[^&]*", re.IGNORECASE)
 # Credentials carried in a header rather than the query string; their values must be scrubbed
 # from any upstream echo even when the body never names them.
 _SECRET_HEADERS = ("authorization", "x-api-key")
+
+
+def _is_secret_name(name):
+    return (isinstance(name, str)
+            and name.lower().replace("_", "").replace("-", "") in _SECRET_COMPACT_NAMES)
+
+
+def _replace_body_secret(match):
+    prefix = match.group("prefix")
+    if match.group("dq") is not None:
+        return f'{prefix}"{REDACTED}"'
+    if match.group("sq") is not None:
+        return f"{prefix}'{REDACTED}'"
+    return prefix + REDACTED
+
+
 # Upstream may echo a credential we never sent (e.g. a rotated refresh token), so scrub by name too.
-# Tolerates JSON quoting: "refresh_token":"value" as well as refresh_token=value.
+# Matches snake_case/camelCase/percent-encoded keys and consumes quoted values through the closing
+# quote (including spaces/commas/escapes) so the tail of a secret cannot survive.
 _BODY_SECRET_RE = re.compile(
-    r"(?i)([\"']?\b(?:" + "|".join(_SECRET_PARAMS) + r")\b[\"']?\s*[=:]\s*[\"']?)([^\s&,;\"']+)"
+    r"(?P<prefix>(?<![\w])(?:[\"'])?(?:" + _SECRET_KEY_PATTERN + r")(?:[\"'])?\s*[=:]\s*)"
+    r"(?:\"(?P<dq>(?:[^\"\\]|\\.)*)\"|'(?P<sq>(?:[^'\\]|\\.)*)'|(?P<uq>[^\s&,;\"']+))",
+    re.IGNORECASE,
 )
 
 
@@ -56,6 +88,64 @@ class HttpError(RuntimeError):
         self.status = status
         self.url = url
         self.retryable = bool(retryable)
+
+
+_DEADLINE_AT = None  # per call; the redirect handler reads it between hops
+
+
+class _BoundedDrain:
+    """Cap stdlib's `fp.read()` (called with no size limit) before a redirect is followed."""
+
+    def __init__(self, fp):
+        self._fp = fp
+
+    def __getattr__(self, name):
+        return getattr(self._fp, name)
+
+    def read(self, n=-1):
+        if n is None or n < 0 or n > MAX_BODY_BYTES + 1:
+            n = MAX_BODY_BYTES + 1
+        return self._fp.read(n)
+
+    def close(self):
+        return self._fp.close()
+
+
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects without handing credentials or the contact email to another host."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            return super().http_error_302(req, _BoundedDrain(fp), code, msg, headers)
+        except HttpError:
+            # Deadline guard in redirect_request raises before stdlib reaches fp.close().
+            if fp is not None:
+                fp.close()
+            raise
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _DEADLINE_AT is not None and time.monotonic() > _DEADLINE_AT:
+            raise HttpError("Redirect chain exceeded the call deadline",
+                            status=code, url=redact_url(newurl), retryable=False)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        # Any scheme/host/port change, not just a new hostname: a same-host downgrade to http
+        # would otherwise still carry the credentials, in plaintext.
+        if (old.scheme, old.netloc) != (target.scheme, target.netloc):
+            for name in list(new.headers):
+                if name.lower() in _SECRET_HEADERS:
+                    del new.headers[name]
+            # ADR-0012 discloses the email to the hosts we call, not to a host they redirect to.
+            if CONTACT_EMAIL and "User-agent" in new.headers:
+                new.headers["User-agent"] = USER_AGENT_NO_CONTACT
+            # A Location that keeps the query would carry api_key=/email= to the new origin.
+            new.full_url = _without_secret_params(newurl)
+        return new
+
+
+urllib.request.install_opener(urllib.request.build_opener(_SafeRedirects()))
 
 
 def _default_deadline():
@@ -102,16 +192,22 @@ def _declared_rates():
 HOST_RATES = _declared_rates()
 _NEXT_ALLOWED = {}
 _GATE_LOCK = threading.Lock()
+# Every credential value this process has sent upstream, so an error raised outside the
+# transport (adapter projection, validation) can still honour invariant A.
+_SENT_SECRETS = set()
 
 
-def _claim_slot(host, interval):
+def _claim_slot(host, interval, max_wait=None):
     """Reserve the next allowed start for host and return the wait. Reserving under a lock keeps
-    concurrent callers on distinct slots instead of waking together and breaking the spacing."""
+    concurrent callers on distinct slots instead of waking together and breaking the spacing.
+    If max_wait is given and exceeded, no slot is reserved (no phantom queue growth)."""
     now = time.monotonic()
     with _GATE_LOCK:
         start = max(now, _NEXT_ALLOWED.get(host, 0.0))
-        _NEXT_ALLOWED[host] = start + interval
-    return start - now
+        wait = start - now
+        if max_wait is None or wait < max_wait:
+            _NEXT_ALLOWED[host] = start + interval
+        return wait
 
 
 def _backoff(policy, attempt, rate):
@@ -143,8 +239,7 @@ def _body_secret_values(payload):
             for name, value in node.items():
                 if isinstance(value, (dict, list)):
                     stack.append(value)
-                elif (isinstance(name, str) and name.lower() in _SECRET_PARAMS
-                      and isinstance(value, str) and value):
+                elif _is_secret_name(name) and isinstance(value, str) and value:
                     found.add(value)
         return found
     if isinstance(payload, bytes):
@@ -157,18 +252,27 @@ def _body_secret_values(payload):
         return _body_secret_values(json.loads(text))
     except json.JSONDecodeError:
         return {value for name, value in urllib.parse.parse_qsl(text, keep_blank_values=True)
-                if name.lower() in _SECRET_PARAMS and value}
+                if _is_secret_name(name) and value}
 
 
 def redact_url(url):
     return _SECRET_RE.sub(r"\1" + REDACTED, url)
 
 
+def _without_secret_params(url):
+    parts = urllib.parse.urlsplit(url)
+    pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    if not any(_is_secret_name(name) for name, _ in pairs):
+        return url
+    kept = urllib.parse.urlencode([(n, v) for n, v in pairs if not _is_secret_name(n)])
+    return urllib.parse.urlunsplit(parts._replace(query=kept))
+
+
 def _secret_values(url, headers, payload=None):
     values = _body_secret_values(payload)
     query = urllib.parse.urlsplit(url).query
     for name, value in urllib.parse.parse_qsl(query, keep_blank_values=True):
-        if name.lower() in _SECRET_PARAMS and value:
+        if _is_secret_name(name) and value:
             values.add(value)
     for name, value in (headers or {}).items():
         if name.lower() in _SECRET_HEADERS and value:
@@ -181,9 +285,29 @@ def _secret_values(url, headers, payload=None):
 
 
 def _scrub(text, values):
-    for value in sorted(values, key=len, reverse=True):
+    variants = set()
+    for value in values:
+        if value:
+            variants.add(value)
+            variants.add(urllib.parse.quote(value, safe=""))
+            variants.add(urllib.parse.quote_plus(value))
+    for value in sorted(variants, key=len, reverse=True):
         text = text.replace(value, REDACTED)
-    return _BODY_SECRET_RE.sub(r"\1" + REDACTED, text)
+    return _BODY_SECRET_RE.sub(_replace_body_secret, text)
+
+
+def scrub_error(text):
+    """Invariant A for an error the transport did not raise: scrub against what we sent."""
+    return _scrub(str(text), _SENT_SECRETS)
+
+
+def begin_call():
+    """Scope invariant A to one tool invocation: forget secrets sent by earlier calls.
+
+    Without this the set grows for the life of the process and one call's value would be
+    redacted out of every later, unrelated error message.
+    """
+    _SENT_SECRETS.clear()
 
 
 def _retry_after(headers):
@@ -192,7 +316,15 @@ def _retry_after(headers):
         return None
     try:
         return max(0.0, float(int(raw)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        pass
+    # Retry-After may also be an HTTP-date; ignoring it silently falls back to our own backoff.
+    try:
+        parsed = email.utils.parsedate_tz(str(raw))
+        if parsed is None:
+            return None
+        return max(0.0, email.utils.mktime_tz(parsed) - time.time())
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -207,6 +339,7 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
     payload, all_headers = _encode_body(body, all_headers)
     safe_url = redact_url(url)
     secrets = _secret_values(url, all_headers, payload)
+    _SENT_SECRETS.update(secrets)
     host = urllib.parse.urlsplit(url).hostname or ""
     rate = HOST_RATES.get(host)
     # The table is a floor: an adapter may declare a stricter rate but can never weaken one.
@@ -215,6 +348,8 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
     retryable_call = bool(idempotent) if idempotent is not None else method in SAFE_METHODS
     attempts = max(1, policy.attempts) if retryable_call else 1
     start = time.monotonic()
+    global _DEADLINE_AT
+    _DEADLINE_AT = start + policy.deadline
     last_message, last_status = "no attempt completed", None
 
     for attempt in range(attempts):
@@ -222,7 +357,7 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
         if remaining <= 0:
             break
         if interval > 0:
-            wait = _claim_slot(host, interval)
+            wait = _claim_slot(host, interval, max_wait=remaining)
             if wait >= remaining:
                 raise HttpError(
                     f"Throttle wait of {wait:.1f}s exceeds the remaining deadline",
@@ -235,19 +370,31 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
         req = urllib.request.Request(url, data=payload, headers=all_headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=min(cap, remaining)) as response:
-                data = response.read()
                 status = getattr(response, "status", None) or response.getcode()
+                data = response.read(MAX_BODY_BYTES + 1)
+                if len(data) > MAX_BODY_BYTES:
+                    raise HttpError(f"Response body exceeded {MAX_BODY_BYTES} bytes",
+                                    status=status, url=safe_url, retryable=False)
         except urllib.error.HTTPError as exc:
-            detail = _scrub(exc.read(400).decode("utf-8", errors="replace"), secrets)
-            last_message, last_status = f"HTTP {exc.code}: {detail}", exc.code
-            retryable = exc.code in RETRYABLE_STATUS and retryable_call
-            if not retryable or attempt == attempts - 1:
-                raise HttpError(last_message, status=exc.code, url=safe_url,
-                                retryable=retryable) from exc
-            delay = _retry_after(exc.headers)
-            if delay is None:
+            try:
+                raw_detail = exc.read(400)
+            except (http.client.HTTPException, OSError) as read_exc:
+                last_message, last_status = f"Network error: {_scrub(str(read_exc), secrets)}", None
+                if attempt == attempts - 1:
+                    raise HttpError(last_message, status=None, url=safe_url,
+                                    retryable=retryable_call) from read_exc
                 delay = _backoff(policy, attempt, rate)
-        except (urllib.error.URLError, TimeoutError) as exc:
+            else:
+                detail = _scrub(raw_detail.decode("utf-8", errors="replace"), secrets)
+                last_message, last_status = f"HTTP {exc.code}: {detail}", exc.code
+                retryable = exc.code in RETRYABLE_STATUS and retryable_call
+                if not retryable or attempt == attempts - 1:
+                    raise HttpError(last_message, status=exc.code, url=safe_url,
+                                    retryable=retryable) from exc
+                delay = _retry_after(exc.headers)
+                if delay is None:
+                    delay = _backoff(policy, attempt, rate)
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
             reason = _scrub(str(getattr(exc, "reason", exc)), secrets)
             last_message, last_status = f"Network error: {reason}", None
             if attempt == attempts - 1:
@@ -258,6 +405,9 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
             # Some upstreams report a failure inside a 200 body (NCBI's XML <ERROR>, an HTML
             # rate-limit page). The caller owns that predicate; the transport keeps the retry.
             message = reject(data) if reject is not None else None
+            if message:
+                # The predicate reads the raw body, so its message can echo a credential we sent.
+                message = _scrub(message, secrets)
             if not message:
                 return data, status
             last_message, last_status = message, status

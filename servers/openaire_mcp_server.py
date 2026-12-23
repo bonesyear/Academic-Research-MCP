@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -36,13 +37,21 @@ def _save_openaire_refresh_token(refresh_token):
         return
     path = Path(OPENAIRE_TOKEN_CACHE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps({"refresh_token": refresh_token}), encoding="utf-8")
-    os.replace(temporary, path)
+    fd, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    temporary = Path(temporary)
     try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"refresh_token": refresh_token}))
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
 
 
 def _openaire_token():
@@ -65,7 +74,11 @@ def _openaire_token():
         access_token = data.get("access_token", "")
         if not access_token:
             return ""
-        _save_openaire_refresh_token(data.get("refresh_token") or refresh_token)
+        try:
+            _save_openaire_refresh_token(data.get("refresh_token") or refresh_token)
+        except OSError:
+            # Caching a rotated token is best-effort; a read-only cache never fails the search.
+            pass
         _OPENAIRE_ACCESS.update({
             "token": access_token,
             "expires_at": now + int(data.get("expires_in", 600)),
@@ -116,6 +129,8 @@ def openaire_search(query: str, limit: int = 10, product_type: str = "",
         try:
             data = fetch_json(url, headers={"Authorization": f"Bearer {token}"} if token else {})
         except HttpError as exc:
+            # 401/403 is the typed signal; "Token expired" is OpenAIRE's own body phrase for the
+            # cases it answers with another status, so matching it is deliberate, not transport coupling.
             if token and (exc.status in (401, 403) or "Token expired" in str(exc)):
                 data = fetch_json(url)
                 authentication = "anonymous (expired token ignored)"

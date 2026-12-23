@@ -43,6 +43,8 @@ MUST_SHIP = (
     "config/mcp.servers.template.json",
     "locales/en-US.json",
     "servers/academic_research_mcp_server.py",
+    "servers/academic_setup.py",
+    "servers/academic_credentials.py",
     "skills/academic-research/SKILL.md",
 )
 
@@ -227,6 +229,20 @@ class ArtifactScanner(unittest.TestCase):
             self.assertIn("academic_research/" + rel, required)
         on_disk = {p.name for p in (ROOT / "servers").glob("*.py")}
         self.assertEqual(on_disk, {Path(n).name for n in required if "/servers/" in n})
+
+    def test_every_packaged_source_file_passes_the_release_scan(self):
+        self.assertIsNotNone(tomllib)
+        globs = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+            "tool"]["setuptools"]["package-data"]["academic_research"]
+        matched = {path for glob in globs for path in ROOT.glob(glob) if path.is_file()}
+        for rel in MUST_SHIP:
+            self.assertIn(ROOT / rel, matched)
+        for path in sorted(matched):
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                findings = []
+                self.scanner.scan_text(path.relative_to(ROOT).as_posix(),
+                                       path.read_text(encoding="utf-8"), findings)
+                self.assertEqual(findings, [])
 
     def test_scanner_reads_no_credential_file(self):
         source = (ROOT / "tools" / "build_release.py").read_text(encoding="utf-8")
