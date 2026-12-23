@@ -612,7 +612,7 @@ def load_backend_specs() -> dict[str, dict]:
 def create_server(gateway: AcademicGateway) -> Server:
     server = Server(
         "academic-research",
-        version="1.0.2",
+        version="1.0.3",
         instructions=(
             "Unified academic research gateway. For academic questions, call "
             "academic_route first to get a deterministic retrieval plan (intent, "
