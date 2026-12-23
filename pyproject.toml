@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "academic-research"
-version = "1.0.3"
-description = "MCP gateway for academic literature search: 13 sources, 56 backend tools, deterministic retrieval planning."
+version = "1.0.4"
+description = "MCP gateway for evidence-grounded academic research: budget-guarded routing across 11 scholarly APIs and 2 web sources, citation tracking and open-access full text. Zero API keys needed."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
