@@ -28,9 +28,10 @@ def _headers():
 
 
 def _check_page_args(num, page):
-    if num is not None and not 1 <= int(num) <= 100:
+    if num is not None and (isinstance(num, bool) or not isinstance(num, int)
+                            or not 1 <= num <= 100):
         raise RuntimeError("num must be between 1 and 100")
-    if page is not None and int(page) < 1:
+    if page is not None and (isinstance(page, bool) or not isinstance(page, int) or page < 1):
         raise RuntimeError("page must be at least 1")
 
 
@@ -59,8 +60,9 @@ def serper_google_search(q: str, gl: str, hl: str, location: str | None = None,
 @mcp.tool()
 def serper_batch_google_search(queries: list[dict]) -> str:
     """Run up to 10 Google searches in one upstream request. Each entry is a Serper query object
-    and must carry q; gl and hl are recommended, as for serper_google_search. Returns the raw
-    Serper array, one result object per query."""
+    and must carry q; gl and hl are recommended, as for serper_google_search; optional num must be
+    an integer 1-100 and optional page an integer from 1. Returns the raw Serper array, one result
+    object per query."""
     def run():
         if not isinstance(queries, list) or not queries:
             raise RuntimeError("Batch search requires at least one query")

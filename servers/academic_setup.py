@@ -20,7 +20,7 @@ import time
 import urllib.parse
 import webbrowser
 from datetime import date
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -37,6 +37,7 @@ MAX_BODY = 64 * 1024
 PROMPT_OFF_MARKER = ".setup_prompt_disabled"
 PROMPT_ENV = "ACADEMIC_SETUP_PROMPT"
 LOOPBACK_CLIENTS = ("127.0.0.1", "::1")
+PROMPT_LOCK = threading.Lock()
 
 # Self-contained by design: a loopback page must not fetch fonts or styles from anywhere.
 # Palette: cool paper, Prussian ink, one accent; status colour only where it carries meaning.
@@ -103,16 +104,50 @@ class SetupError(RuntimeError):
     """The page cannot be served on the requested port; never fall back to another one."""
 
 
-class SetupServer(HTTPServer):
+def _parse_port(value, allow_zero=False):
+    minimum = 0 if allow_zero else 1
+    message = f"Port must be an integer between {minimum} and 65535"
+    if isinstance(value, bool):
+        raise ValueError(message)
+    if isinstance(value, int):
+        port = value
+    elif isinstance(value, str):
+        text = value.strip()
+        digits = text.lstrip("+-")
+        if not digits or not digits.isascii() or not digits.isdigit():
+            raise ValueError(message)
+        port = int(text)
+    else:
+        raise ValueError(message)
+    if not minimum <= port <= 65535:
+        raise ValueError(message)
+    return port
+
+
+def _configured_port():
+    try:
+        return _parse_port(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT))
+    except ValueError:
+        return DEFAULT_PORT
+
+
+class SetupServer(ThreadingHTTPServer):
     # An occupied port must fail loudly instead of being rebound or silently moved.
     allow_reuse_address = False
+    # One stalled client body must never block other requests or hold shutdown hostage.
+    daemon_threads = True
+    block_on_close = False
 
     def __init__(self, port, token=None):
         self.token = token or secrets.token_urlsafe(32)
         self.last_request = time.monotonic()
         try:
+            port = _parse_port(port, allow_zero=True)
+        except ValueError as exc:
+            raise SetupError(str(exc)) from exc
+        try:
             super().__init__((HOST, port), SetupHandler)
-        except OSError as exc:
+        except (OSError, OverflowError, ValueError) as exc:
             raise SetupError(
                 f"Port {port} is unavailable ({exc}). Nothing was started. "
                 f"Pick another port with --port or ACADEMIC_SETUP_PORT."
@@ -121,6 +156,8 @@ class SetupServer(HTTPServer):
 
 class SetupHandler(BaseHTTPRequestHandler):
     server_version = "academic-setup"
+    # StreamRequestHandler applies this as the connection socket timeout, bounding rfile.read.
+    timeout = 15
 
     def log_message(self, *args):
         # The request line carries the one-time token; never write it anywhere.
@@ -134,6 +171,10 @@ class SetupHandler(BaseHTTPRequestHandler):
         # The page links out to third-party apply pages while the URL holds the token.
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+                         "frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -141,61 +182,81 @@ class SetupHandler(BaseHTTPRequestHandler):
         if self.client_address[0] not in LOOPBACK_CLIENTS:
             return False
         token = (params.get("token") or [""])[0]
-        return bool(self.server.token) and secrets.compare_digest(token, self.server.token)
+        # compare_digest raises TypeError on non-ASCII str; a bad probe must get a clean 403.
+        return (bool(self.server.token) and token.isascii()
+                and secrets.compare_digest(token, self.server.token))
 
     def do_GET(self):
-        self.server.last_request = time.monotonic()
-        parsed = urllib.parse.urlsplit(self.path)
-        params = urllib.parse.parse_qs(parsed.query)
-        if parsed.path != "/" or not self._authorized(params):
-            self._send(403, _page(_sheet(
-                "<h1>403</h1><p>请打开 setup 命令打印的完整 URL（带一次性 token）。</p>")))
-            return
-        self._send(200, _form_page(self.server.token))
+        try:
+            parsed = urllib.parse.urlsplit(self.path)
+            params = urllib.parse.parse_qs(parsed.query)
+            if parsed.path != "/" or not self._authorized(params):
+                self._send(403, _page(_sheet(
+                    "<h1>403</h1><p>请打开 setup 命令打印的完整 URL（带一次性 token）。</p>")))
+                return
+            self.server.last_request = time.monotonic()
+            self._send(200, _form_page(self.server.token))
+        except (TimeoutError, OSError):
+            # A stalled or disconnected client never logs the URL and never kills the page.
+            self.close_connection = True
 
     def do_POST(self):
-        self.server.last_request = time.monotonic()
-        if urllib.parse.urlsplit(self.path).path != "/":
-            self._send(404, _page(_sheet("<h1>404</h1>")))
-            return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if length <= 0 or length > MAX_BODY:
-            self._send(413, _page(_sheet("<h1>413</h1><p>请求体为空或过大。</p>")))
-            return
-        raw = self.rfile.read(length).decode("utf-8", errors="replace")
-        params = urllib.parse.parse_qs(raw, keep_blank_values=True)
-        if not self._authorized(params):
-            self._send(403, _page(_sheet(
-                "<h1>403</h1><p>token 缺失或不符；该页面已失效，请重新运行 setup 命令。</p>")))
-            return
-        action = (params.get("action") or [""])[0]
-        if action in ("prompt_off", "prompt_on"):
-            # The switch action never carries credential fields and never burns the token.
-            if sorted(params) != ["action", "token"]:
-                self._send(400, _page(_sheet("<h1>400</h1><p>不支持的字段。</p>")))
+            if urllib.parse.urlsplit(self.path).path != "/":
+                self._send(404, _page(_sheet("<h1>404</h1>")))
                 return
-            notice = _set_prompt_disabled(action == "prompt_off")
-            self._send(200, _form_page(self.server.token, notice))
-            return
-        allowed = set(creds.writable_names())
-        unknown = sorted(k for k in params if k not in allowed and k != "token")
-        if unknown:
-            self._send(400, _page(_sheet(
-                "<h1>400</h1><p>不支持的字段：" + _esc(", ".join(unknown)) + "</p>")))
-            return
-        stored = creds.load()
-        # Empty fields leave the store untouched, so an unfilled form never deletes a key.
-        for name in allowed:
-            value = (params.get(name) or [""])[0].strip()
-            if value:
-                stored[name] = value
-        creds.save(stored)
-        self.server.token = ""  # one-time: the next request is rejected
-        self._send(200, _done_page())
-        threading.Thread(target=self.server.shutdown, daemon=True).start()
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_BODY:
+                self._send(413, _page(_sheet("<h1>413</h1><p>请求体为空或过大。</p>")))
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            params = urllib.parse.parse_qs(raw, keep_blank_values=True)
+            if not self._authorized(params):
+                self._send(403, _page(_sheet(
+                    "<h1>403</h1><p>token 缺失或不符；该页面已失效，请重新运行 setup 命令。</p>")))
+                return
+            self.server.last_request = time.monotonic()
+            action = (params.get("action") or [""])[0]
+            if action in ("prompt_off", "prompt_on"):
+                # The switch action never carries credential fields and never burns the token.
+                if sorted(params) != ["action", "token"]:
+                    self._send(400, _page(_sheet("<h1>400</h1><p>不支持的字段。</p>")))
+                    return
+                try:
+                    notice = _set_prompt_disabled(action == "prompt_off")
+                except OSError:
+                    self._send(500, _page(_sheet(
+                        "<h1>500</h1><p>开关标记写入失败，未做任何更改；本页仍有效，请重试。</p>")))
+                    return
+                self._send(200, _form_page(self.server.token, notice))
+                return
+            allowed = set(creds.writable_names())
+            unknown = sorted(k for k in params if k not in allowed and k != "token")
+            if unknown:
+                self._send(400, _page(_sheet(
+                    "<h1>400</h1><p>不支持的字段：" + _esc(", ".join(unknown)) + "</p>")))
+                return
+            stored = creds.load()
+            # Empty fields leave the store untouched, so an unfilled form never deletes a key.
+            for name in allowed:
+                value = (params.get(name) or [""])[0].strip()
+                if value:
+                    stored[name] = value
+            try:
+                creds.save(stored)
+            except OSError:
+                # Save before burn: a failed write keeps the token valid so the user can retry.
+                self._send(500, _page(_sheet(
+                    "<h1>500</h1><p>凭据写入失败，未保存任何内容；本页与 token 仍有效，请检查权限后重试。</p>")))
+                return
+            self.server.token = ""  # one-time: the next request is rejected
+            self._send(200, _done_page())
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+        except (TimeoutError, OSError):
+            self.close_connection = True
 
 
 def _esc(value):
@@ -329,7 +390,7 @@ def _form_page(token, notice=""):
         '<div class="card card--pad"><label class="field"><span class="field__name">'
         + _esc(creds.CONTACT_EMAIL_ENV) + '</span><input type="email" name="'
         + _esc(creds.CONTACT_EMAIL_ENV) + '" autocomplete="off" spellcheck="false" '
-        'placeholder="you@example.edu"></label>'
+        'placeholder="you@example.org"></label>'
         '<p class="note">填 contact email 可解锁 Unpaywall（其 API 必填 email），并让 Crossref 进入 '
         "polite pool（Crossref REST API 本身无需注册）。NCBI（PubMed 与 PMC ID 转换）把它当作联系邮箱，"
         "不提升速率；PubMed 的速率提升（3→10 次/秒）来自 NCBI API key。</p></div></section>"
@@ -409,37 +470,45 @@ def _page_comes_up(port, wait=5.0):
 
 
 def maybe_prompt():
-    """Pop the page once per day while a field is unfilled, unless switched off. Never raises."""
+    """Pop the page once per day while a field is unfilled, unless switched off. Never raises.
+
+    Serialized by a process lock so concurrent tool calls offloaded via asyncio.to_thread
+    cannot both pass the daily-marker check and spawn duplicate pages.
+    """
     try:
-        if _prompt_disabled():
-            return
-        states = creds.availability({name: name for name in creds.SOURCES})
-        if all(entry["state"] == "ready" for entry in states.values()):
-            return
-        marker = creds.STORE_DIR / ".setup_prompted"
-        today = date.today().isoformat()
-        if marker.exists() and marker.read_text(encoding="utf-8").strip() == today:
-            return
-        # A page already holding the port (ours from earlier, or a stale one) would make the
-        # child fail to bind, so probe first and keep today's prompt for when the port is free.
-        port = int(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT))
-        if _page_is_up(port):
-            return
-        creds.STORE_DIR.mkdir(parents=True, exist_ok=True)
-        marker.write_text(today, encoding="utf-8")
-        detached = ({"creationflags": subprocess.CREATE_NO_WINDOW}
-                    if os.name == "nt" else {"start_new_session": True})
-        # Silent and detached: the gateway's stdout is the MCP protocol channel, and the page
-        # has to outlive a gateway restart. CREATE_NO_WINDOW, not DETACHED_PROCESS: measured, the
-        # latter still gives the child a visible console window, empty because stdio is DEVNULL.
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
-                          "--idle-timeout", str(IDLE_TIMEOUT)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         close_fds=True, **detached)
-        # A child that never binds (port taken in the race, interpreter missing) must not spend
-        # today's prompt, so take the marker back when nothing came up.
-        if not _page_comes_up(port):
-            marker.unlink(missing_ok=True)
+        with PROMPT_LOCK:
+            if _prompt_disabled():
+                return
+            states = creds.availability({name: name for name in creds.SOURCES})
+            if all(entry["state"] == "ready" for entry in states.values()):
+                return
+            marker = creds.STORE_DIR / ".setup_prompted"
+            today = date.today().isoformat()
+            if marker.exists() and marker.read_text(encoding="utf-8").strip() == today:
+                return
+            # A page already holding the port (ours from earlier, or a stale one) would make the
+            # child fail to bind, so probe first and keep today's prompt for when the port is free.
+            port = _configured_port()
+            if _page_is_up(port):
+                return
+            creds.STORE_DIR.mkdir(parents=True, exist_ok=True)
+            marker.write_text(today, encoding="utf-8")
+            detached = ({"creationflags": subprocess.CREATE_NO_WINDOW}
+                        if os.name == "nt" else {"start_new_session": True})
+            try:
+                # Silent and detached: the gateway's stdout is the MCP protocol channel, and the page
+                # has to outlive a gateway restart. CREATE_NO_WINDOW, not DETACHED_PROCESS: measured, the
+                # latter still gives the child a visible console window, empty because stdio is DEVNULL.
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                                  "--idle-timeout", str(IDLE_TIMEOUT)],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, close_fds=True, **detached)
+                # A child that never binds (port taken in the race, interpreter missing) must not spend
+                # today's prompt, so take the marker back when nothing came up.
+                if not _page_comes_up(port):
+                    marker.unlink(missing_ok=True)
+            except Exception:
+                marker.unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -448,22 +517,32 @@ def _idle_watchdog(server, timeout):
     """Shut the page down once it has gone unused for `timeout` seconds."""
     while True:
         time.sleep(min(timeout, 5.0))
-        if time.monotonic() - server.last_request > timeout:
+        if time.monotonic() - server.last_request >= timeout:
             server.shutdown()
             return
 
 
+def _cli_port(value):
+    try:
+        return _parse_port(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Temporary loopback credential setup page.")
-    parser.add_argument("--port", type=int,
-                        default=int(os.environ.get("ACADEMIC_SETUP_PORT", DEFAULT_PORT)))
+    parser.add_argument("--port", type=_cli_port, default=None,
+                        help="port 1-65535 (default: ACADEMIC_SETUP_PORT or 8765)")
     parser.add_argument("--no-browser", action="store_true",
                         help="print the URL only; do not open a browser")
     parser.add_argument("--idle-timeout", type=float, default=0.0,
                         help="exit after this many seconds without a request (0 = never)")
     args = parser.parse_args(argv)
+    if args.idle_timeout < 0:
+        parser.error("--idle-timeout must be >= 0")
+    port = args.port if args.port is not None else _configured_port()
     try:
-        server = SetupServer(args.port)
+        server = SetupServer(port)
     except SetupError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -472,17 +551,37 @@ def main(argv=None):
                          daemon=True).start()
     url = f"http://{HOST}:{server.server_address[1]}/?token={server.token}"
     print(url, flush=True)
+    url_file = None
     if not args.no_browser:
+        opened = False
         try:
-            webbrowser.open(url)
+            opened = bool(webbrowser.open(url))
         except Exception:
-            pass
+            opened = False
+        if not opened:
+            # Auto-spawned children have stdout on DEVNULL; keep a 0600 copy of the URL so a
+            # headless or no-default-browser user can still reach their own setup page.
+            try:
+                candidate = creds.STORE_DIR / "setup_url.txt"
+                creds.STORE_DIR.mkdir(parents=True, exist_ok=True)
+                candidate.write_text(url + "\n", encoding="utf-8")
+                os.chmod(candidate, 0o600)
+                url_file = candidate
+            except OSError:
+                url_file = None
+            if url_file is not None:
+                print(f"No browser opened; URL written to {url_file}", file=sys.stderr, flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        if url_file is not None:
+            try:
+                url_file.unlink(missing_ok=True)
+            except OSError:
+                pass
     return 0
 
 

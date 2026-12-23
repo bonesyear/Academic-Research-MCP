@@ -26,8 +26,9 @@ def _respond(callback):
     try:
         return json.dumps(callback(), ensure_ascii=False, indent=2)
     except HttpError as exc:
-        return json.dumps({"error": str(exc), "status": exc.status, "url": exc.url,
-                           "retryable": exc.retryable}, ensure_ascii=False, indent=2)
+        return json.dumps({"error": scrub_error(str(exc)), "status": exc.status,
+                           "url": scrub_error(exc.url), "retryable": exc.retryable},
+                          ensure_ascii=False, indent=2)
     except Exception as exc:
         return json.dumps({"error": scrub_error(exc)}, ensure_ascii=False, indent=2)
 

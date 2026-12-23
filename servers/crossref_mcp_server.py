@@ -714,63 +714,67 @@ def read_numeric_superscripts(text):
     """A numeric JATS superscript keeps caret notation (10^{16}, GeV^2) instead of losing its digits."""
     if "<" not in text:
         return text
-    parts = []
-    edits = []
-    stacks = {}
+    plain_chars = []
+    completed = []
+    stack = []
     length = 0
     invalid = 0
     previous = 0
+
+    def attach(frame, target_list):
+        target_list.extend(frame["children"])
+
     for match in TAG.finditer(text):
         tag = match.group(0)
         offset = match.start()
         close, name, self_close = match.group(1), match.group(2).lower(), match.group(3)
         plain = decode_html_entities(text[previous:offset])
-        parts.append(plain)
-        length += len(plain)
+        plain_chars.extend(plain)
+        length = len(plain_chars)
         if _NON_NUMERIC.search(plain):
             invalid += 1
         if name in ("sup", "superscript"):
-            stack = stacks.setdefault(name, [])
             if close:
-                opener = stack.pop() if stack else None
+                opener = stack.pop() if stack and stack[-1]["name"] == name else None
+                enclosing = stack[-1]["children"] if stack else completed
                 if opener is not None and opener["invalid"] == invalid and length > opener["content"]:
-                    content = "".join(parts)
                     pieces = []
                     cursor = opener["content"]
-                    for inner in edits:
-                        if cursor <= inner["content_from"] and inner["content_to"] <= length:
-                            pieces.append(content[cursor:inner["content_from"]])
-                            pieces.append(inner["value"])
-                            cursor = inner["content_to"]
-                    pieces.append(content[cursor:length])
+                    for inner in opener["children"]:
+                        pieces.append("".join(plain_chars[cursor:inner["from"]]))
+                        pieces.append(inner["value"])
+                        cursor = inner["to"]
+                    pieces.append("".join(plain_chars[cursor:length]))
                     value = "".join(pieces)
                     start = opener["start"]
                     while start > 0 and text[start - 1] in _JS_SPACE_SET:
                         start -= 1
-                    edits.append({
+                    enclosing.append({
                         "start": start,
                         "end": offset + len(tag),
-                        "content_from": opener["content"],
-                        "content_to": length,
+                        "from": opener["content"],
+                        "to": length,
                         "value": f"^{value}" if len(value) == 1 else f"^{{{value}}}",
                     })
                     # The converted superscript is valid content for an enclosing superscript.
                     invalid -= 1
+                elif opener is not None:
+                    attach(opener, enclosing)
             elif not self_close:
-                stack.append({"start": offset, "content": length, "invalid": invalid + 1})
+                stack.append({"name": name, "start": offset, "content": length,
+                              "invalid": invalid + 1, "children": []})
                 invalid += 1
         elif name not in INLINE_ELEMENTS:
             invalid += 1
         previous = offset + len(tag)
-    if not edits:
+    while stack:
+        attach(stack.pop(), stack[-1]["children"] if stack else completed)
+    if not completed:
         return text
-    top = [edit for edit in edits
-           if not any(other["start"] <= edit["start"] and edit["end"] <= other["end"]
-                      and other is not edit for other in edits)]
-    top.sort(key=lambda edit: edit["start"])
+    completed.sort(key=lambda edit: edit["start"])
     out = []
     cursor = 0
-    for edit in top:
+    for edit in completed:
         out.append(text[cursor:edit["start"]])
         out.append(edit["value"])
         cursor = edit["end"]
@@ -1857,8 +1861,8 @@ def search_journals(
         issn_value = non_blank(issn)
         if query_value is not None and issn_value is not None:
             raise CrossrefError(
-                "Provide query or issn, not both — an issn lookup reads one journal and ignores "
-                "query when both are supplied.", reason=INVALID_PARAMETER)
+                "Provide query or issn, not both — an issn lookup reads one journal, so issn "
+                "and query cannot be supplied together.", reason=INVALID_PARAMETER)
         if issn_value is not None and not _ISSN_PATTERN.match(issn_value):
             raise CrossrefError(
                 'ISSN must be 8 digits in the format xxxx-xxxx or xxxxxxxx, e.g. "1234-5678".',
@@ -2102,8 +2106,8 @@ def search_funders(
         funder_doi_value = non_blank(funder_doi)
         if query_value is not None and funder_doi_value is not None:
             raise CrossrefError(
-                "Provide query or funder_doi, not both — a funder_doi lookup reads one funder "
-                "and ignores query when both are supplied.", reason=INVALID_PARAMETER)
+                "Provide query or funder_doi, not both — a funder_doi lookup reads one funder, "
+                "so funder_doi and query cannot be supplied together.", reason=INVALID_PARAMETER)
         if funder_doi_value is not None and not _FUNDER_DOI_PATTERN.match(funder_doi_value):
             raise CrossrefError(
                 'Funder DOI must be the bare registry ID ("100000001") or the full DOI "10.13039/" '

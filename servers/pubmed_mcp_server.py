@@ -802,8 +802,8 @@ def _pmc_article(node):
     article_meta = front.find("article-meta") if front is not None else None
     journal_meta = front.find("journal-meta") if front is not None else None
     raw_pmc_id = _jats_article_id(article_meta, "pmcid") or _jats_article_id(article_meta, "pmc-uid") or ""
-    pmc_id = raw_pmc_id if raw_pmc_id.upper().startswith("PMC") else f"PMC{raw_pmc_id}"
-    record = {"pmcId": pmc_id}
+    pmc_id = (raw_pmc_id if raw_pmc_id.upper().startswith("PMC") else f"PMC{raw_pmc_id}") if raw_pmc_id else ""
+    record = {"pmcId": pmc_id} if pmc_id else {}
     pmid = _jats_article_id(article_meta, "pmid")
     if pmid:
         record["pmid"] = pmid
@@ -841,7 +841,8 @@ def _pmc_article(node):
         record["references"] = references
     if node.get("article-type"):
         record["articleType"] = node.get("article-type")
-    record["pmcUrl"] = f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmc_id}/"
+    if pmc_id:
+        record["pmcUrl"] = f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmc_id}/"
     if pmid:
         record["pubmedUrl"] = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
     return record
@@ -1219,18 +1220,27 @@ def pubmed_search_articles(
             applied["publicationTypes"] = types
             effective += " AND (" + " OR ".join(f'"{value}"[Publication Type]' for value in types) + ")"
         if author:
-            applied["author"] = _phrase(_clean(author))
-            effective += f' AND "{applied["author"]}"[Author]'
+            value = _phrase(_clean(author))
+            if not value:
+                raise ValueError("author must not contain empty values")
+            applied["author"] = value
+            effective += f' AND "{value}"[Author]'
         if journal:
-            applied["journal"] = _phrase(_clean(journal))
-            effective += f' AND "{applied["journal"]}"[Journal]'
+            value = _phrase(_clean(journal))
+            if not value:
+                raise ValueError("journal must not contain empty values")
+            applied["journal"] = value
+            effective += f' AND "{value}"[Journal]'
         if mesh_terms:
             terms = _filter_phrases(mesh_terms, "mesh_terms")
             applied["meshTerms"] = terms
             effective += " AND (" + " AND ".join(f'"{value}"[MeSH Terms]' for value in terms) + ")"
         if language:
-            applied["language"] = _phrase(_clean(language))
-            effective += f' AND "{applied["language"]}"[Language]'
+            value = _phrase(_clean(language))
+            if not value:
+                raise ValueError("language must not contain empty values")
+            applied["language"] = value
+            effective += f' AND "{value}"[Language]'
         if has_abstract:
             applied["hasAbstract"] = True
             effective += " AND hasabstract[text word]"
@@ -1426,7 +1436,7 @@ def pubmed_fetch_fulltext(
                                  f"or max_sections to narrow the request.")
         if unavailable:
             payload["unavailable"] = unavailable
-        returned = {record["pmcId"] for record in articles}
+        returned = {record["pmcId"] for record in articles if record.get("pmcId")}
         missing = [f"PMC{value}" for value in pmc_ids if f"PMC{value}" not in returned]
         if missing:
             payload["unavailablePmcIds"] = missing
@@ -1622,8 +1632,9 @@ def pubmed_lookup_mesh(query: str, max_results: int = 10, include_details: bool 
                 if _item_text(scope):
                     record["scopeNote"] = _item_text(scope)
                 entry_terms = [value for value in
-                               (_own(node) for node in terms_item.findall("Item")
-                                if terms_item is not None) if value]
+                               (_own(node) for node in
+                                (terms_item.findall("Item") if terms_item is not None else []))
+                               if value]
                 if entry_terms:
                     record["entryTerms"] = entry_terms
                 tree_numbers = _tree_numbers(items)

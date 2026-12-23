@@ -112,6 +112,30 @@ class Batch(Base):
                     payload, {"error": "Every batch query must be an object with a non-empty q"})
                 self.assertEqual(calls, [])
 
+    def test_batch_rejects_non_integer_and_bool_num_and_page_before_request(self):
+        bad_entries = (
+            ({"num": "20"}, "num must be between 1 and 100"),
+            ({"num": True}, "num must be between 1 and 100"),
+            ({"num": 20.0}, "num must be between 1 and 100"),
+            ({"num": 101}, "num must be between 1 and 100"),
+            ({"page": "1"}, "page must be at least 1"),
+            ({"page": True}, "page must be at least 1"),
+            ({"page": 1.5}, "page must be at least 1"),
+            ({"page": 0}, "page must be at least 1"),
+        )
+        for extra, error in bad_entries:
+            with self.subTest(extra=extra):
+                payload, calls = call([FakeResponse([{}])], serper.serper_batch_google_search,
+                                      [{"q": "graphene", **extra}])
+                self.assertEqual(payload, {"error": error})
+                self.assertEqual(calls, [])
+
+    def test_batch_accepts_integer_num_and_page(self):
+        payload, calls = call([FakeResponse([RESULT])], serper.serper_batch_google_search,
+                              [{"q": "graphene", "num": 20, "page": 2}])
+        self.assertEqual(payload, [RESULT])
+        self.assertEqual(body_of(calls), [{"q": "graphene", "num": 20, "page": 2}])
+
 
 class Scrape(Base):
     def test_scrape_posts_the_camel_case_flag(self):

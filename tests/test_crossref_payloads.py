@@ -820,6 +820,33 @@ class ReviewedRegressions(unittest.TestCase):
         self.assertEqual(cx.read_numeric_superscripts("x<sup>1<sup>2</sup></sup>y"),
                          "x^{1^2}y")
 
+    def test_deep_and_alias_superscript_nesting(self):
+        cases = {
+            "<sup>1<sup>2<sup>3</sup></sup></sup>": "^{1^{2^3}}",
+            "<sup><sup>1<sup>2<sup>3</sup></sup></sup></sup>": "^{^{1^{2^3}}}",
+            "<sup><superscript>1</superscript></sup>": "^{^1}",
+            "<sup>1<sup>2</sup>3</sup>": "^{1^23}",
+            "<sup><sup>1</sup>2</sup>": "^{^12}",
+            "<sup>1</sup><superscript>2</superscript>": "^1^2",
+            "10 <sup>16</sup> GeV": "10^{16} GeV",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(cx.read_numeric_superscripts(raw), expected)
+
+    def test_invalid_outer_superscript_keeps_inner_valid_superscript_conversion(self):
+        self.assertEqual(cx.read_numeric_superscripts("<sup>bad<sup>2</sup></sup>"),
+                         "<sup>bad^2</sup>")
+        self.assertEqual(cx.read_numeric_superscripts("<sup><sup>2</sup>"),
+                         "<sup>^2")
+
+    def test_many_sibling_superscripts_convert_exactly(self):
+        n = 2000
+        raw = "<p>" + "".join(f"x<sup>{i}</sup>" for i in range(n)) + "</p>"
+        expected = "<p>" + "".join(
+            f"x^{i}" if len(str(i)) == 1 else f"x^{{{i}}}" for i in range(n)) + "</p>"
+        self.assertEqual(cx.read_numeric_superscripts(raw), expected)
+
     def test_inline_markup_does_not_split_a_word(self):
         self.assertEqual(cx.strip_markup("un<i>believ</i>able", "block"), "unbelievable")
 
@@ -879,6 +906,17 @@ class ReviewedRegressions(unittest.TestCase):
                                    funder_doi="100000001")
         self.assertEqual(calls, [])
         self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+
+    def test_query_conflict_errors_say_cannot_be_combined_not_ignored(self):
+        payload, calls = call_json([], cx.search_journals, query="nature", issn="0028-0836")
+        self.assertEqual(calls, [])
+        self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+        self.assertIn("cannot be supplied together", payload["error"])
+        payload, calls = call_json([], cx.search_funders, query="nsf",
+                                   funder_doi="100000001")
+        self.assertEqual(calls, [])
+        self.assertEqual(payload["reason"], cx.INVALID_PARAMETER)
+        self.assertIn("cannot be supplied together", payload["error"])
 
 
 # --- Failure envelope ----------------------------------------------------------------------

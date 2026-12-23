@@ -420,6 +420,15 @@ class SearchArticles(Base):
         self.assertEqual(calls, [])
         self.assertIn("mesh_terms must not contain empty values", payload["error"])
 
+    def test_blank_scalar_filters_are_rejected_without_a_request(self):
+        for kwargs, name in (({"author": '" '}, "author"), ({"author": "   "}, "author"),
+                             ({"journal": '""'}, "journal"), ({"language": "  "}, "language")):
+            with self.subTest(kwargs=kwargs):
+                payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles,
+                                         "graphene", **kwargs)
+                self.assertEqual(calls, [])
+                self.assertIn(f"{name} must not contain empty values", payload["error"])
+
     def test_filter_lists_over_fifty_items_are_rejected_without_a_request(self):
         payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
                                  publication_types=["Review"] * 51)
@@ -632,6 +641,16 @@ class LookupMesh(Base):
         self.assertEqual(payload["results"], [])
         self.assertIn("no MeSH summaries", payload["notice"])
 
+    def test_doc_without_mesh_terms_list_still_projects_details(self):
+        broad = "<eSearchResult><Count>1</Count><IdList><Id>68000001</Id></IdList></eSearchResult>"
+        docsum = ("<eSummaryResult><DocSum><Id>68000001</Id>"
+                  '<Item Name="DS_ScopeNote" Type="String">Only note.</Item>'
+                  "</DocSum></eSummaryResult>")
+        payload, _, _ = call([FakeResponse(broad), FakeResponse(broad), FakeResponse(docsum)],
+                             pm.pubmed_lookup_mesh, "graphite", include_details=True)
+        self.assertEqual(payload["results"], [{"meshId": "68000001", "name": "68000001",
+                                               "scopeNote": "Only note."}])
+
 
 class LookupCitation(Base):
     def test_bdata_joins_on_bare_carriage_returns_and_is_parsed_as_text(self):
@@ -827,6 +846,9 @@ class FetchFulltext(Base):
         payload, _, _ = call([FakeResponse(xml)], pm.pubmed_fetch_fulltext, pmcids=["PMC123"])
         self.assertEqual(payload["totalReturned"], 1)
         self.assertEqual(payload["articles"][0]["sections"], [{"text": "Body text."}])
+        self.assertNotIn("pmcId", payload["articles"][0])
+        self.assertNotIn("pmcUrl", payload["articles"][0])
+        self.assertEqual(payload["unavailablePmcIds"], ["PMC123"])
 
     def test_backfill_with_unexpected_root_is_an_error(self):
         idconv = {"status": "ok", "records": [{"requested-id": "111", "pmid": "111"}]}

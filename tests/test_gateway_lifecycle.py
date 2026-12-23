@@ -8,12 +8,17 @@ those rules with a fake adapter, so no backend subprocess is ever spawned.
 import asyncio
 import io
 import json
+import tempfile
+import threading
 import unittest
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 from unittest import mock
 
+import anyio
 import mcp.types as types
+from mcp.shared.exceptions import McpError
 
 import academic_credentials
 import academic_research_mcp_server as server
@@ -238,6 +243,88 @@ class DefaultSeam(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parameters.env, {"K": "V"})
         self.assertEqual(parameters.cwd, "C:/tmp")
         self.assertEqual(captured["timeout"], timedelta(seconds=server.CALL_TIMEOUT))
+
+
+class ConnectionAndPrompt(unittest.IsolatedAsyncioTestCase):
+    async def test_closed_connection_error_marks_backend_unavailable(self):
+        opener, _ = fake_opener()
+        gw = AcademicGateway({"openalex": {"command": "x"}}, open_session=opener)
+        await gw.start()
+        self.addAsyncCleanup(gw.close)
+        state = gw.backends["openalex"]
+        for failure in (anyio.ClosedResourceError(),
+                        McpError(types.ErrorData(code=types.CONNECTION_CLOSED,
+                                                message="Connection closed"))):
+            with self.subTest(failure=type(failure).__name__):
+                state.status = "ready"
+                state.session = mock.Mock(call_tool=mock.AsyncMock(side_effect=failure))
+                result = await gw.call_tool("openalex_search", {"search": "x"})
+                self.assertTrue(result.isError)
+                self.assertEqual(state.status, "unavailable")
+                self.assertIsNone(state.session)
+                status = json.loads((await gw.call_tool("academic_status", {})).content[0].text)
+                self.assertEqual(status["backends"]["openalex"]["status"], "unavailable")
+
+    async def test_ordinary_tool_error_keeps_backend_ready(self):
+        opener, sessions = fake_opener()
+        gw = AcademicGateway({"openalex": {"command": "x", "fake_mode": "call_crash"}},
+                             open_session=opener)
+        await gw.start()
+        self.addAsyncCleanup(gw.close)
+        result = await gw.call_tool("openalex_search", {"search": "x"})
+        self.assertTrue(result.isError)
+        self.assertEqual(gw.backends["openalex"].status, "ready")
+
+    async def test_registered_call_tool_offloads_maybe_prompt_off_the_event_loop_thread(self):
+        opener, _ = fake_opener()
+        gw = AcademicGateway({"openalex": {"command": "x"}}, open_session=opener)
+        await gw.start()
+        self.addAsyncCleanup(gw.close)
+        srv = server.create_server(gw)
+        seen_threads = []
+
+        def fake_prompt():
+            seen_threads.append(threading.get_ident())
+
+        req = types.CallToolRequest(
+            method="tools/call",
+            params=types.CallToolRequestParams(name="openalex_search", arguments={"search": "x"}),
+        )
+        with mock.patch.object(server.academic_setup, "maybe_prompt", side_effect=fake_prompt), \
+             mock.patch.object(srv, "_get_cached_tool_definition",
+                               new=mock.AsyncMock(return_value=None)):
+            result = await srv.request_handlers[types.CallToolRequest](req)
+        self.assertEqual(len(seen_threads), 1)
+        self.assertNotEqual(seen_threads[0], threading.get_ident())
+        unwrapped = getattr(result, "root", result)
+        self.assertFalse(unwrapped.isError)
+
+
+class InterpreterAndStderr(unittest.TestCase):
+    def test_console_python_swaps_only_the_executable_filename_when_sibling_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "pythonw.exe-dir"
+            folder.mkdir()
+            pythonw = folder / "pythonw.exe"
+            python = folder / "python.exe"
+            pythonw.touch()
+            with mock.patch.object(server.sys, "executable", str(pythonw)), \
+                 mock.patch.object(server.sys, "platform", "win32"):
+                # Missing sibling falls back to pythonw rather than a nonexistent path.
+                self.assertEqual(server._console_python(), str(pythonw))
+                python.touch()
+                self.assertEqual(server._console_python(), str(python))
+
+    def test_console_python_leaves_non_win32_or_non_pythonw_untouched(self):
+        with mock.patch.object(server.sys, "executable", "/opt/pythonw.exe/bin/python"), \
+             mock.patch.object(server.sys, "platform", "linux"):
+            self.assertEqual(server._console_python(), "/opt/pythonw.exe/bin/python")
+
+    def test_warn_is_silent_when_stderr_is_none(self):
+        with mock.patch.object(server.sys, "stderr", None), \
+             mock.patch("builtins.print") as printer:
+            server._warn("must not go to stdout")
+        printer.assert_not_called()
 
 
 if __name__ == "__main__":

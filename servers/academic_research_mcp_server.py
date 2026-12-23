@@ -19,6 +19,7 @@ from pathlib import Path
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
 from mcp.server.lowlevel.server import Server
 from mcp.server.stdio import stdio_server
 import mcp.types as types
@@ -85,8 +86,14 @@ import route_decision
 
 
 def _console_python():
-    """pythonw has no console, so the backends and the setup page keep the console interpreter."""
-    return sys.executable.replace("pythonw.exe", "python.exe")
+    """pythonw has no console, so backends and the setup page use its sibling python.exe."""
+    executable = sys.executable or ""
+    path = Path(executable)
+    if sys.platform == "win32" and path.name.lower() == "pythonw.exe":
+        sibling = path.with_name("python.exe")
+        if sibling.is_file():
+            return str(sibling)
+    return executable
 
 
 def _warn(message):
@@ -94,6 +101,15 @@ def _warn(message):
     corrupt the MCP channel, so a missing stderr just drops the line."""
     if sys.stderr is not None:
         print(message, file=sys.stderr, flush=True)
+
+
+def _is_connection_closed(exc: Exception) -> bool:
+    if isinstance(exc, (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)):
+        return True
+    return isinstance(exc, McpError) and (
+        getattr(exc.error, "code", None) == types.CONNECTION_CLOSED
+        or "Connection closed" in str(exc)
+    )
 
 
 def _render(value):
@@ -453,7 +469,7 @@ class AcademicGateway:
             if guard_error is not None:
                 return guard_error
         # Backstop AFTER the guards (D9): guards keep their order and codes, and an
-        # unconfigured call that passes them still consumes its call budget.
+        # unconfigured or restart_required call that passes them still consumes its call budget.
         if unconfigured:
             return _credential_result(
                 name, route.backend, "unconfigured", avail["missing"], state.status
@@ -470,6 +486,11 @@ class AcademicGateway:
                 read_timeout_seconds=timedelta(seconds=CALL_TIMEOUT),
             )
         except Exception as exc:
+            if _is_connection_closed(exc):
+                # The stdio pipe is gone: stop reporting a dead backend as ready.
+                state.status = "unavailable"
+                state.detail = f"Backend connection closed ({type(exc).__name__})"
+                state.session = None
             return _error_result(
                 f"{route.backend}:{route.remote_name} failed: {type(exc).__name__}: {exc}"
             )
@@ -479,9 +500,10 @@ class AcademicGateway:
 
         No persistence of the user question, no database, no telemetry. An identical
         deterministic plan_id reuses the same entry (and its used-backend AND used-call
-        state, so re-planning cannot reset either budget). Eviction makes the oldest
-        plan_id invalid; it is never silently accepted. State lives only for this
-        gateway process.
+        state, so re-planning cannot reset either budget while the entry stays in the
+        128-entry LRU). Once eviction pushes the oldest entry out, its plan_id is invalid
+        and a fresh plan registration starts with its own budgets. State lives only for
+        this gateway process.
         """
         plan_id = plan.get("plan_id")
         if not plan_id:
@@ -618,7 +640,8 @@ def create_server(gateway: AcademicGateway) -> Server:
                 "server-bound max_calls (total calls, ROUTE_CALL_BUDGET_EXCEEDED) are "
                 "rejected before any upstream request. max_calls is set by the server, "
                 "cannot be requested via academic_route, and is not reset by re-planning "
-                "the same plan_id. academic_status and academic_route are exempt; "
+                "the same plan_id (plans live in a 128-entry LRU; an evicted plan_id is "
+                "rejected, never silently re-admitted). academic_status and academic_route are exempt; "
                 "plan_id/route_reason are stripped before forwarding. On a call-budget "
                 "rejection, stop and synthesize existing evidence; do not re-plan to "
                 "expand the budget or bypass via host tools. Respect the plan's "
@@ -635,7 +658,8 @@ def create_server(gateway: AcademicGateway) -> Server:
 
     @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict) -> types.CallToolResult:
-        academic_setup.maybe_prompt()
+        # The prompt spawns and waits (up to 5s for the child to bind); never block the event loop.
+        await asyncio.to_thread(academic_setup.maybe_prompt)
         return await gateway.call_tool(name, arguments)
 
     return server
