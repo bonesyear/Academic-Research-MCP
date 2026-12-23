@@ -192,7 +192,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             params = urllib.parse.parse_qs(parsed.query)
             if parsed.path != "/" or not self._authorized(params):
                 self._send(403, _page(_sheet(
-                    "<h1>403</h1><p>请打开 setup 命令打印的完整 URL（带一次性 token）。</p>")))
+                    "<h1>403</h1><p>请打开 setup 命令打印的完整链接（URL 里带一次性访问参数）。</p>")))
                 return
             self.server.last_request = time.monotonic()
             self._send(200, _form_page(self.server.token))
@@ -216,7 +216,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             params = urllib.parse.parse_qs(raw, keep_blank_values=True)
             if not self._authorized(params):
                 self._send(403, _page(_sheet(
-                    "<h1>403</h1><p>token 缺失或不符；该页面已失效，请重新运行 setup 命令。</p>")))
+                    "<h1>403</h1><p>链接访问参数缺失或不符，或本页已关闭；请重新运行 setup 命令获取新链接。</p>")))
                 return
             self.server.last_request = time.monotonic()
             action = (params.get("action") or [""])[0]
@@ -253,7 +253,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             except OSError:
                 # Save before burn: a failed write keeps the token valid so the user can retry.
                 self._send(500, _page(_sheet(
-                    "<h1>500</h1><p>凭据写入失败，未保存任何内容；本页与 token 仍有效，请检查权限后重试。</p>")))
+                    "<h1>500</h1><p>凭据写入失败，未保存任何内容；本页仍可提交，请检查权限后重试。</p>")))
                 return
             if openaire_changed:
                 # An unchanged OpenAIRE token keeps its rotated cache, which is still newer.
@@ -299,6 +299,8 @@ def _row(info, state):
         tone = "plain"
     elif state == "ready":
         tone = "ok"
+    elif info["backend"] == "pubmed":
+        tone = "plain"
     else:
         tone = "must" if info["required"] else "warn"
     if kind == "none":
@@ -320,6 +322,10 @@ def _row(info, state):
         notes.append("无 key 时仍可用：" + ", ".join(info["anonymous_tools"]))
     if info["email_helps"]:
         notes.append("contact email 对它有帮助")
+    if info["backend"] == "pubmed":
+        notes.append("无 key 也能正常检索 PubMed：NCBI 限速约 3 次/秒（填免费 key 后约 10 次/秒），"
+                     "日常检索每次仅 1–2 个请求，实测有/无 key 耗时差别很小，仅多路并发齐发时无 key "
+                     "略慢约 1 秒以内。此项留空不会触发每日自动弹页。")
     note = '<p class="note">' + _esc("；".join(notes)) + "</p>" if notes else ""
     apply = ('<a class="apply" href="' + _esc(info["apply_url"]) + '" target="_blank" '
              'rel="noopener noreferrer">申请入口</a>') if info["apply_url"] else ""
@@ -337,7 +343,8 @@ def _prompt_section(token):
     off_by_env = _prompt_off_by_env()
     off = _prompt_disabled()
     state = ("当前：<strong>已关闭</strong>" if off else
-             "当前：<strong>开启</strong>（只要还有未填写的字段，每天第一次调用工具时自动打开本页一次）")
+             "当前：<strong>开启</strong>（除 PubMed 可选 key 外还有未填写的字段时，每天第一次调用工具"
+             "自动打开本页一次；仅 PubMed 未填不会弹页）")
     if off_by_env:
         control = ('<p class="note">环境变量 <code>' + PROMPT_ENV
                    + '=0</code> 正在强制关闭，页面按钮不会改变它。</p>')
@@ -357,11 +364,13 @@ def _prompt_section(token):
 
 def _form_page(token, notice=""):
     states = creds.availability({name: name for name in creds.SOURCES})
-    groups = {"must": [], "opt": [], "free": []}
+    groups = {"must": [], "opt": [], "free": [], "pubmed": []}
     for name in creds.SOURCES:
         info = creds.source_info(name)
         row = _row(info, states[name]["state"])
-        if info["kind"] == "none":
+        if name == "pubmed":
+            groups["pubmed"].append(row)
+        elif info["kind"] == "none":
             groups["free"].append(row)
         elif info["required"]:
             groups["must"].append(row)
@@ -403,8 +412,9 @@ def _form_page(token, notice=""):
         + section("必需凭据", "不填则该源不可用", groups["must"])
         + section("可选凭据", "只影响速率或覆盖范围", groups["opt"])
         + section("无需凭据", "匿名即可用", groups["free"])
+        + section("PubMed 可选 key", "放在最后 · 不填不影响检索，也不触发每日弹页", groups["pubmed"])
         + '<div class="actions"><button type="submit">保存并关闭</button>'
-        "<p>提交后本页面自动关闭，token 立即失效。</p></div></form>"
+        "<p>提交后本页面自动关闭，本次页面链接失效；刚保存的 API key 和 token 不受影响。</p></div></form>"
         '<section class="notes"><h2>这个 email 会发给谁</h2>'
         "<p>它会写入以下主机请求的 User-Agent（<code>AcademicResearchMCP/1.0 (mailto:…)</code>）："
         + _esc(", ".join(creds.EMAIL_UA_HOSTS)) + "。其中 "
@@ -429,7 +439,7 @@ def _done_page():
     return _page(_sheet(
         '<p class="eyebrow">academic-research · MCP 网关</p>'
         "<h1>已保存</h1>"
-        "<p>本页面已关闭，token 已失效。已提交的凭据不会在此显示。</p>"
+        "<p>本页面已关闭，本次页面链接已失效；刚保存的凭据不受影响，不会在此显示。</p>"
         "<p>请<strong>重启 MCP 连接器</strong>后生效。</p>"
         '<ul class="done-list">' + "".join(lines) + "</ul>"
     ))
@@ -476,17 +486,20 @@ def _page_comes_up(port, wait=5.0):
 
 
 def maybe_prompt():
-    """Pop the page once per day while a field is unfilled, unless switched off. Never raises.
+    """Pop the page once per day while a non-PubMed field is unfilled, unless switched off. Never raises.
 
-    Serialized by a process lock so concurrent tool calls offloaded via asyncio.to_thread
-    cannot both pass the daily-marker check and spawn duplicate pages.
+    PubMed's optional NCBI_API_KEY never triggers or spends the daily prompt. Serialized by a
+    process lock so concurrent tool calls offloaded via asyncio.to_thread cannot both pass the
+    daily-marker check and spawn duplicate pages.
     """
     try:
         with PROMPT_LOCK:
             if _prompt_disabled():
                 return
             states = creds.availability({name: name for name in creds.SOURCES})
-            if all(entry["state"] == "ready" for entry in states.values()):
+            # PubMed works anonymously; a blank optional key is a supported choice, not a gap to chase.
+            if all(entry["state"] == "ready"
+                   for name, entry in states.items() if name != "pubmed"):
                 return
             marker = creds.STORE_DIR / ".setup_prompted"
             today = date.today().isoformat()

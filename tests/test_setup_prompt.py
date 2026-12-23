@@ -1,9 +1,10 @@
-"""Daily credential prompt: pops on a tool call, once per day, only while a field is unfilled.
+"""Daily credential prompt: pops on a tool call, once per day, while a non-PubMed field is unfilled.
 
 Run: python -m unittest tests.test_setup_prompt -v
 """
 import contextlib
 import io
+import json
 import os
 import socket
 import stat
@@ -110,6 +111,35 @@ class DailyPrompt(unittest.TestCase):
         creds.save({name: "x" for name in creds.writable_names()})
         setup.maybe_prompt()
         self.popen.assert_not_called()
+
+    def test_blank_pubmed_key_alone_never_prompts_or_spends_the_day(self):
+        fields = {name: "x" for name in creds.writable_names() if name != "NCBI_API_KEY"}
+        creds.save(fields)
+        setup.maybe_prompt()
+        setup.maybe_prompt()
+        self.popen.assert_not_called()
+        self.assertFalse((self.store / ".setup_prompted").exists())
+
+        # Losing a non-PubMed credential later the same day still pops once: today was not spent.
+        (self.store / "credentials.json").write_text(
+            json.dumps({k: v for k, v in fields.items() if k != "CORE_API_KEY"}),
+            encoding="utf-8")
+        setup.maybe_prompt()
+        self.assertEqual(self.popen.call_count, 1)
+        self.assertEqual((self.store / ".setup_prompted").read_text(encoding="utf-8"),
+                         date.today().isoformat())
+
+        # Once only PubMed is blank again, no further pop.
+        creds.save({"CORE_API_KEY": "x"})
+        self.popen.reset_mock()
+        setup.maybe_prompt()
+        self.popen.assert_not_called()
+
+    def test_other_optional_key_missing_still_prompts_when_pubmed_is_filled(self):
+        creds.save({name: "x" for name in creds.writable_names()
+                    if name != "OPENALEX_API_KEY"})
+        setup.maybe_prompt()
+        self.assertEqual(self.popen.call_count, 1)
 
     def test_never_raises(self):
         with mock.patch.object(creds, "availability", side_effect=RuntimeError("boom")):

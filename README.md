@@ -77,7 +77,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 配置页的安全边界：
 
 - 只绑定回环地址 `127.0.0.1`，默认端口 8765；端口被占用时**报错退出，绝不静默换端口**
-- 一次性 token 鉴权，URL 里的 token 不写任何日志
+- 一次性页面链接 token 鉴权（只保护本页表单提交，与填写的 API key / token 无关），URL 里的链接 token 不写任何日志
 - 提交的值不回显，页面 `no-store`、`no-referrer`
 - 填完即关闭
 
@@ -85,7 +85,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 ### 每日自动弹页与关闭开关
 
-只要还有未填写的字段（含只影响速率的可选字段），网关会在每天第一次调用工具时自动打开配置页提醒一次；全部就绪后不再弹出。想彻底关掉可任选其一：
+只要还有未填写的非 PubMed 字段（含 OpenAlex / Semantic Scholar 等只影响速率的可选 key），网关会在每天第一次调用工具时自动打开配置页提醒一次；除 PubMed 可选 key 外全部就绪后不再弹出。**PubMed 的 `NCBI_API_KEY` 例外**：它放在配置页表单最后（「PubMed 可选 key」区，位于「无需凭据」之后），无 key 可正常检索，**留空不会触发每日弹页，也不消耗当日提醒标记**（当天若其他非 PubMed 字段变为缺失，仍会正常提醒）。想彻底关掉可任选其一：
 
 - **页面开关**：配置页顶部「不再自动弹出」，只写标记文件 `~/.academic-research/.setup_prompt_disabled`，不影响凭据、不关闭当前页面；再点「重新开启每日提醒」即恢复。
 - **环境变量**：给网关设 `ACADEMIC_SETUP_PROMPT=0`（也接受 `false` / `no` / `off`），适合无浏览器环境。它强制关闭，优先级高于页面开关，页面会如实显示「正在强制关闭」。
@@ -96,7 +96,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 | --- | --- | --- | --- |
 | OpenAlex | `OPENALEX_API_KEY` | 选填（只影响速率） | https://help.openalex.org/api/authentication/ |
 | Semantic Scholar | `SEMANTIC_SCHOLAR_API_KEY` | 选填（只影响速率） | https://www.semanticscholar.org/product/api |
-| PubMed | `NCBI_API_KEY` | 选填（只影响速率） | https://account.ncbi.nlm.nih.gov/ |
+| PubMed | `NCBI_API_KEY` | 选填（只影响限速：3→10 次/秒；不填不触发每日弹页） | https://account.ncbi.nlm.nih.gov/ |
 | arXiv | 无 | 不需要 | — |
 | Crossref | 无（联系邮箱只影响 polite pool） | 不需要 | — |
 | CORE | `CORE_API_KEY` | **必需** | https://core.ac.uk/services/api |
@@ -139,7 +139,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 | `ACADEMIC_SETUP_PORT` | `8765` | 设置页监听端口（`1`–`65535` 整数；非法值在弹页时回退 `8765`，命令行 `--port` 非法则直接报错） |
 | `PYTHONUTF8` | — | 建议设为 `1`，避免 Windows 下的编码问题 |
 
-每日弹页在仍有未配置项时每天首次调用工具唤起一次临时设置页（自动唤起的页面闲置 `1800` 秒自动退出；手动 `python servers/academic_setup.py` 启动默认不超时，填完保存后 token 立即失效并关闭服务）。浏览器未能自动打开时，页面会把带 token 的完整 URL 以 `0600` 权限写入 `~/.academic-research/setup_url.txt`（服务关闭时删除），供无头/远程桌面手动打开。
+每日弹页在仍有需提醒的未配置项（不含 PubMed 可选 key）时每天首次调用工具唤起一次临时设置页（自动唤起的页面闲置 `1800` 秒自动退出；手动 `python servers/academic_setup.py` 启动默认不超时，填完保存后本次页面链接失效并关闭服务）。浏览器未能自动打开时，页面会把带 token 的完整 URL 以 `0600` 权限写入 `~/.academic-research/setup_url.txt`（服务关闭时删除），供无头/远程桌面手动打开。
 
 **宿主连接器覆盖环境变量**：打包清单 `kimi.plugin.json` 在 `mcpServers.academic-research.env` 里固定了 `PYTHONUTF8=1`、`ACADEMIC_GATEWAY_STARTUP_TIMEOUT=300`、`ACADEMIC_GATEWAY_CALL_TIMEOUT=300`。在宿主（如 Qoder 连接器配置）里加环境变量时，把宿主 env 表整体编辑为保留这三项并追加所需变量（例如关闭每日弹页）：
 

@@ -242,6 +242,56 @@ class PageContent(PageCase):
         _, page = self.request("GET", f"/?token={TOKEN}")
         self.assertIn(str(creds.STORE_PATH), page)
 
+    def test_pubmed_key_sits_last_outside_opt_group_with_optional_note(self):
+        _, page = self.request("GET", f"/?token={TOKEN}")
+        self.assertEqual(page.count('name="NCBI_API_KEY"'), 1)
+        opt_block = page.split("可选凭据<span>", 1)[1].split("无需凭据<span>", 1)[0]
+        self.assertNotIn("NCBI_API_KEY", opt_block)
+        self.assertIn("OPENALEX_API_KEY", opt_block)
+
+        idx_input = page.index('name="NCBI_API_KEY"')
+        self.assertGreater(idx_input, page.index("无需凭据<span>"))
+        self.assertLess(idx_input, page.index(">保存并关闭</button>"))
+        self.assertGreater(idx_input, page.rindex('<input type="text"'))
+        self.assertIn("放在最后 · 不填不影响检索，也不触发每日弹页", page)
+        self.assertIn("此项留空不会触发每日自动弹页。", page)
+        self.assertIn("仅 PubMed 未填不会弹页", page)
+        pubmed_row = page[page.rindex('<div class="row ', 0, idx_input):idx_input]
+        self.assertIn('row--plain', pubmed_row)
+        self.assertIn('可选 key', pubmed_row)
+
+    def test_pubmed_row_shows_configured_without_echo_when_key_saved(self):
+        creds.save({"NCBI_API_KEY": "stored-pubmed-secret"})
+        _, page = self.request("GET", f"/?token={TOKEN}")
+        self.assertNotIn("stored-pubmed-secret", page)
+        idx_input = page.index('name="NCBI_API_KEY"')
+        pubmed_row = page[page.rindex('<div class="row ', 0, idx_input):idx_input]
+        self.assertIn('row--ok', pubmed_row)
+        self.assertIn('已配置', pubmed_row)
+
+    def test_saving_all_but_pubmed_leaves_key_unset_and_never_pops(self):
+        fields = {name: "v" for name in creds.writable_names() if name != "NCBI_API_KEY"}
+        status, _ = self.request("POST", "/", self.form(token=TOKEN, **fields))
+        self.assertEqual(status, 200)
+        self.assertNotIn("NCBI_API_KEY", creds.load())
+        with mock.patch.object(setup.subprocess, "Popen") as popen:
+            setup.maybe_prompt()
+        popen.assert_not_called()
+        self.assertFalse((creds.STORE_DIR / ".setup_prompted").exists())
+
+    def test_page_copy_distinguishes_page_link_from_saved_keys(self):
+        _, page = self.request("GET", f"/?token={TOKEN}")
+        self.assertIn("本次页面链接失效；刚保存的 API key 和 token 不受影响", page)
+        self.assertNotIn("token 立即失效", page)
+        self.assertIn("本次页面链接已失效；刚保存的凭据不受影响", setup._done_page())
+
+        wrong = self.request("POST", "/", self.form(token="wrong", CORE_API_KEY="v"))[1]
+        self.assertIn("链接访问参数缺失或不符", wrong)
+        with mock.patch.object(creds, "save", side_effect=OSError("disk full")):
+            failed = self.request("POST", "/", self.form(token=TOKEN, CORE_API_KEY="v"))[1]
+        self.assertIn("本页仍可提交", failed)
+        self.assertNotIn("本页与 token", failed)
+
 
 class PromptSwitch(PageCase):
     def test_page_offers_the_switch(self):
