@@ -63,3 +63,11 @@ ADR-0001 的 8 条 routing 怪癖（LRU-on-rejection、record-before-dispatch、
 - 测试：113 全绿 = 33（C1+C2 guard/reducer，未动）＋ 33（HTTP characterization，refactor 前先绿）＋ 36（transport contract/property）＋ 11（17 tool payload contract）。
 - 上游失败现在对 Agent 可见且带 `retryable`，fallback 决策不再被"零结果"误导。
 - 任何进一步 policy 改动须 reopen 本 ADR；routing 语义改动须 reopen ADR-0001。
+
+## 补录（reopen 后修订，2026-12-23）：OpenAIRE 候选回退
+
+按用户反馈对第 47 行「openaire token 轮换/缓存」保留项做一次显式修订，其余保留项（缓存 JSON 格式、`chmod 0o600`、`os.replace` 原子替换、成功 payload 键集 `header`/`authentication`/`results`、无 token 时单次匿名调用且 `authentication` 为 `anonymous`、搜索 HTTP 500 不触发匿名降级、typed `HttpError` 判定）不变：
+
+- 候选由单一 `_openaire_cached_refresh_token()` 改为去重有序列表「缓存 token → `OPENAIRE_REFRESH_TOKEN`」。仅 4xx（非 429）拒绝换票才继续下一个候选；超时/网络错误、429、5xx 停止尝试并返回空 token，不消耗其它候选的轮换。
+- 换票失败导致匿名降级时，`authentication` 按内部原因细分为 `anonymous (refresh token rejected)` / `anonymous (token exchange unavailable)`（既有键名不变，mock `_openaire_token` 返回空串且无内部原因时仍为 `anonymous`）。
+- 配置页保存**变更后的非空** `OPENAIRE_REFRESH_TOKEN` 后删除旧轮换缓存，避免旧缓存遮蔽用户刚填的 token（详见 ADR-0016/0017）。

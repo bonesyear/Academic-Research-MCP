@@ -335,5 +335,112 @@ class OpenAIRETokenCache(unittest.TestCase):
         self.assertEqual(list(self.cache.parent.iterdir()), [self.cache])
 
 
+class OpenAIRETokenFallback(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cache = Path(self._tmp.name) / "openaire_token_cache.json"
+        for name, value in (("OPENAIRE_TOKEN_CACHE", str(self.cache)),
+                            ("OPENAIRE_REFRESH_TOKEN", "store-rt"),
+                            ("_OPENAIRE_ACCESS", {"token": "", "expires_at": 0})):
+            patcher = mock.patch.object(openaire, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.search_ok = FakeResponse({"header": {"total": 0}, "results": []})
+
+    def _write_cache(self, token):
+        self.cache.write_text(json.dumps({"refresh_token": token}), encoding="utf-8")
+
+    @staticmethod
+    def _rt(call):
+        return query_of(call["url"]).get("refreshToken", [""])[0]
+
+    def test_rejected_cache_token_falls_back_to_store_and_self_heals_cache(self):
+        self._write_cache("stale-cache-rt")
+        token_store_ok = FakeResponse({
+            "access_token": "acc-store", "refresh_token": "rotated-store-rt", "expires_in": 600})
+        payload, calls = call_json(
+            [http_error(400, '{"error":"invalid_grant"}'), token_store_ok, self.search_ok],
+            openaire.openaire_search, "q")
+        self.assertEqual(set(payload), {"header", "authentication", "results"})
+        self.assertEqual(payload["authentication"], "token")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self._rt(calls[0]), "stale-cache-rt")
+        self.assertEqual(self._rt(calls[1]), "store-rt")
+        self.assertEqual(calls[2]["headers"].get("Authorization"), "Bearer acc-store")
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8")),
+                         {"refresh_token": "rotated-store-rt"})
+        raw = json.dumps(payload)
+        for secret in ("stale-cache-rt", "store-rt", "rotated-store-rt", "acc-store"):
+            self.assertNotIn(secret, raw)
+
+    def test_missing_cache_uses_store_token(self):
+        token_ok = FakeResponse({"access_token": "acc-1", "refresh_token": "rot-1"})
+        payload, calls = call_json([token_ok, self.search_ok], openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "token")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self._rt(calls[0]), "store-rt")
+        self.assertEqual(json.loads(self.cache.read_text(encoding="utf-8")),
+                         {"refresh_token": "rot-1"})
+
+    def test_transient_exchange_failures_never_replay_store_candidate(self):
+        cases = (
+            ("network", network_error("timed out")),
+            ("429", http_error(429, "rate limit")),
+            ("503", http_error(503, "upstream down")),
+        )
+        for label, error in cases:
+            with self.subTest(case=label):
+                self._write_cache("cache-rt")
+                payload, calls = call_json(
+                    [error, error, error, self.search_ok], openaire.openaire_search, "q")
+                self.assertEqual(payload["authentication"],
+                                 "anonymous (token exchange unavailable)")
+                self.assertEqual(len(calls), 4)
+                exchange_rts = [self._rt(c) for c in calls[:-1]]
+                self.assertTrue(exchange_rts)
+                self.assertEqual(set(exchange_rts), {"cache-rt"})
+                self.assertEqual(self._rt(calls[-1]), "")
+                self.assertNotIn("Authorization", calls[-1]["headers"])
+                self.assertNotIn("cache-rt", json.dumps(payload))
+                self.assertNotIn("store-rt", json.dumps(payload))
+
+    def test_all_candidates_rejected_searches_anonymously_and_labels_reason(self):
+        self._write_cache("bad-cache-rt")
+        with mock.patch.object(openaire, "OPENAIRE_REFRESH_TOKEN", "bad-store-rt"):
+            payload, calls = call_json(
+                [http_error(400, "invalid_grant"), http_error(401, "invalid_grant"), self.search_ok],
+                openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "anonymous (refresh token rejected)")
+        self.assertIn("results", payload)
+        self.assertNotIn("error", payload)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([self._rt(c) for c in calls],
+                         ["bad-cache-rt", "bad-store-rt", ""])
+        self.assertNotIn("Authorization", calls[-1]["headers"])
+        self.assertNotIn("bad-cache-rt", json.dumps(payload))
+        self.assertNotIn("bad-store-rt", json.dumps(payload))
+
+        with mock.patch.object(openaire, "OPENAIRE_REFRESH_TOKEN", ""):
+            self.cache.unlink()
+            later, _ = call_json([self.search_ok], openaire.openaire_search, "q")
+        self.assertEqual(later["authentication"], "anonymous")
+
+    def test_identical_cache_and_store_tokens_are_exchanged_once(self):
+        self._write_cache("same-rt")
+        with mock.patch.object(openaire, "OPENAIRE_REFRESH_TOKEN", "same-rt"):
+            payload, calls = call_json([http_error(400, "invalid_grant"), self.search_ok],
+                                       openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "anonymous (refresh token rejected)")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self._rt(calls[0]), "same-rt")
+
+    def test_no_candidates_sends_no_exchange_request(self):
+        with mock.patch.object(openaire, "OPENAIRE_REFRESH_TOKEN", ""):
+            payload, calls = call_json([self.search_ok], openaire.openaire_search, "q")
+        self.assertEqual(payload["authentication"], "anonymous")
+        self.assertEqual(len(calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

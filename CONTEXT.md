@@ -18,7 +18,7 @@
 ## HTTP transport（C3，ADR-0002）
 
 - **HTTP transport module**（深化后的深模块，`servers/academic_http.py`）：两个入口 `fetch(url) → bytes` / `fetch_json(url) → dict|list`。retry／deadline／typed error／redaction／identity 全藏在后面。只依赖 stdlib——import 它不拉 MCP/gateway。
-- **backend adapter**：13 个 Python 后端（arxiv/core/crossref/datacite/europepmc/openaire/openalex/opencitations/pubmed/semantic-scholar/serper/tavily/unpaywall，共 56 tool）。只拥有 URL 构造＋payload 投影＋domain 校验；**不再拥有任何 HTTP policy**。发布物不再有 Node 运行时前提。
+- **backend adapter**：13 个 Python 后端（arxiv/core/crossref/datacite/europepmc/openaire/openalex/opencitations/pubmed/semantic-scholar/serper/tavily/unpaywall，共 56 tool）。只拥有 URL 构造＋payload 投影＋domain 校验；**不再拥有任何通用 HTTP policy**（OpenAIRE 的 OAuth refresh-token 轮换/缓存/候选回退属上游令牌生命周期策略，不在传输层）。发布物不再有 Node 运行时前提。
 - **HttpError**：typed transport failure，`RuntimeError` 子类（既有 except 不破）。携带 `status`（HTTP 码，网络错误为 None）／`url`（已 redact）／`retryable`。
 - **RetryPolicy**：frozen 值对象 `attempts=3 / backoff_base=2.0 / deadline`。`DEFAULT_RETRY` 为默认；429 与 5xx 可重试，其余 HTTP 码立即失败。GET/HEAD/OPTIONS 默认重试；其余方法默认不重试，须显式声明 `idempotent=True`（eutils、Semantic Scholar 的 POST 以及 Serper/Tavily 查询 POST 如此）。注意分层口径：Serper 的 `idempotent=True` 由 `test_serper_payloads` 的 5xx 重试用例钉住（传输层有界重试 transient 429/5xx，且受单次调用 deadline 封顶）；`STOP_CONDITIONS` 里「Never auto-retry metered web services」是给模型的循环检索纪律（不要失败后无限换词重打付费源），两者不在同一层，本轮不改 Serper/Tavily 传输重试行为。
 - **deadline**：整次调用（所有 attempt ＋ 所有 sleep）的墙钟预算，默认 `0.75 × ACADEMIC_GATEWAY_CALL_TIMEOUT`（部署值 300 → 225s）。单次 attempt 超时取 `min(per_attempt_cap, remaining)`；deadline 耗尽即停，**后端不会活过网关自己的 dispatch**。

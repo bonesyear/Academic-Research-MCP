@@ -111,6 +111,19 @@ def save(credentials):
         raise
 
 
+def invalidate_openaire_token_cache():
+    """Drop rotated-token cache files so a newly saved store refresh token takes effect."""
+    paths = [STORE_DIR / "openaire_token_cache.json"]
+    override = os.environ.get("OPENAIRE_TOKEN_CACHE")
+    if override and Path(override) not in paths:
+        paths.append(Path(override))
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def resolve_env(backend):
     """Env overlay for one backend subprocess, taken from the credential store."""
     stored = load()

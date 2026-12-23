@@ -59,6 +59,23 @@ class StoreTest(StoreCase):
         creds.save({"CORE_API_KEY": "k"})
         self.assertEqual(creds.load(), {"CORE_API_KEY": "k"})
 
+    def test_invalidate_openaire_token_cache_clears_default_and_env_override(self):
+        default_cache = creds.STORE_DIR / "openaire_token_cache.json"
+        default_cache.parent.mkdir(parents=True, exist_ok=True)
+        default_cache.write_text('{"refresh_token": "r1"}', encoding="utf-8")
+        override = creds.STORE_DIR / "custom" / "override.json"
+        override.parent.mkdir(parents=True, exist_ok=True)
+        override.write_text('{"refresh_token": "r2"}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"OPENAIRE_TOKEN_CACHE": str(override)}):
+            creds.invalidate_openaire_token_cache()
+        self.assertFalse(default_cache.exists())
+        self.assertFalse(override.exists())
+
+    def test_invalidate_openaire_token_cache_without_files_is_noop(self):
+        with mock.patch.dict(os.environ, {"OPENAIRE_TOKEN_CACHE": ""}):
+            creds.invalidate_openaire_token_cache()
+        self.assertFalse((creds.STORE_DIR / "openaire_token_cache.json").exists())
+
     def test_save_creates_directory_and_leaves_no_temp_file(self):
         creds.save({"CORE_API_KEY": "k"})
         self.assertEqual([p.name for p in creds.STORE_DIR.iterdir()], ["credentials.json"])

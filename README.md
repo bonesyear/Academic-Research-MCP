@@ -110,6 +110,15 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 统一联系邮箱由配置页一次写入，适配器按 `ACADEMIC_CONTACT_EMAIL` → `UNPAYWALL_EMAIL` → `OPENALEX_DEFAULT_EMAIL` 顺序解析；它会随 User-Agent 发往全部后端主机，并作为 `email` 查询参数发往 Unpaywall、NCBI E-utilities 与 PMC。**本包不含任何硬编码默认邮箱。**
 
+### OpenAIRE refresh token 与轮换缓存
+
+- **要填的是 refresh token（离线令牌），不是 Personal access token**。个人页面顶部的 access token 有效期只有约 1 小时，填进去换票会被拒；请打开 https://develop.openaire.eu/personal-token （首次使用先完善 https://develop.openaire.eu/personal-info ），点击 **Get a refresh token** 并复制其返回的 refresh token（有效期约 1 个月）。官方规则：**再次点击会签发新 token 并使先前签发的 refresh token 失效**。不填也可匿名搜索，填 token 只用于提高速率额度。
+- **正常轮换**：后端用 refresh token 换短期 access token，并把上游轮换后的新 refresh token 原子写入用户级缓存 `~/.academic-research/openaire_token_cache.json`（权限 `0600`；若进程环境变量 `OPENAIRE_TOKEN_CACHE` 非空则按该路径读写）。缓存里的轮换结果是该次签发的最新值，正常情况下**优先于凭据文件里的初始值**。
+- **改填新 token 时自动清缓存**：在配置页提交**非空且与凭据文件现有值不同**的 `OPENAIRE_REFRESH_TOKEN` 时，`credentials.json` 保存成功后立即删除上述缓存文件（`OPENAIRE_TOKEN_CACHE` 指向的路径也一并清理）。值未变、字段留空或保存失败时不删缓存；缓存清理本身失败不会把已成功的保存变成报错。若在配置页之外直接手动编辑 `credentials.json`，请自行删掉 `openaire_token_cache.json` 再重连。
+- **缓存失效时回退凭据文件**：当缓存里的 refresh token 被上游以明确 4xx（不含 429）拒绝时，后端会尝试一次凭据文件中的 `OPENAIRE_REFRESH_TOKEN`；若成功，会把轮换出的新 token 写回缓存实现自愈。网络超时、429 或 5xx 不会换试下一个候选（避免上游已轮换时重放别的 token）。若手动粘贴了新 token 但缓存与凭据文件两份都无效，仍会匿名降级。
+- **`openaire_search` 的 `authentication` 状态**（返回键集合不变）：`token`（已用 token 鉴权）、`anonymous`（未配置 token 的普通匿名查询）、`anonymous (refresh token rejected)`（候选 refresh token 均被上游 4xx 拒绝）、`anonymous (token exchange unavailable)`（换票超时/429/5xx 等暂时失败）、`anonymous (expired token ignored)`（搜索接口报 token 过期或 401/403，去掉 Authorization 重试匿名）。`academic_status` 的 `credential_state` 只检查本地是否已填值，不代表上游 token 当前有效。
+- **生效范围**：保存凭据后需要**重启/重连 MCP 连接器**才会以新环境变量拉起后端子进程；已在运行的后端进程不会自动感知新 key。
+
 ## 路由门禁
 
 `academic_route` 离线产出确定性检索计划（意图、子目标、主备后端、停止条件），不发起任何上游请求。计划本身不是证据，最终答案必须来自真实工具返回。

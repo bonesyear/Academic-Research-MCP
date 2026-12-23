@@ -240,10 +240,13 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "<h1>400</h1><p>不支持的字段：" + _esc(", ".join(unknown)) + "</p>")))
                 return
             stored = creds.load()
+            openaire_changed = False
             # Empty fields leave the store untouched, so an unfilled form never deletes a key.
             for name in allowed:
                 value = (params.get(name) or [""])[0].strip()
                 if value:
+                    if name == "OPENAIRE_REFRESH_TOKEN" and value != stored.get(name):
+                        openaire_changed = True
                     stored[name] = value
             try:
                 creds.save(stored)
@@ -252,6 +255,9 @@ class SetupHandler(BaseHTTPRequestHandler):
                 self._send(500, _page(_sheet(
                     "<h1>500</h1><p>凭据写入失败，未保存任何内容；本页与 token 仍有效，请检查权限后重试。</p>")))
                 return
+            if openaire_changed:
+                # An unchanged OpenAIRE token keeps its rotated cache, which is still newer.
+                creds.invalidate_openaire_token_cache()
             self.server.token = ""  # one-time: the next request is rejected
             self._send(200, _done_page())
             threading.Thread(target=self.server.shutdown, daemon=True).start()

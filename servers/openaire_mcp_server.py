@@ -19,17 +19,28 @@ OPENAIRE_REFRESH_TOKEN = os.environ.get("OPENAIRE_REFRESH_TOKEN", "")
 OPENAIRE_TOKEN_CACHE = os.environ.get("OPENAIRE_TOKEN_CACHE", "")
 _OPENAIRE_ACCESS = {"token": "", "expires_at": 0}
 _OPENAIRE_LOCK = threading.Lock()
+_OPENAIRE_LOCAL = threading.local()
 
 
-def _openaire_cached_refresh_token():
+def _candidate_refresh_tokens():
+    candidates = []
+    cached = ""
     if OPENAIRE_TOKEN_CACHE:
         try:
             data = json.loads(Path(OPENAIRE_TOKEN_CACHE).read_text(encoding="utf-8"))
-            if data.get("refresh_token"):
-                return data["refresh_token"]
+            if isinstance(data, dict) and isinstance(data.get("refresh_token"), str):
+                cached = data["refresh_token"]
         except (OSError, ValueError, json.JSONDecodeError):
             pass
-    return OPENAIRE_REFRESH_TOKEN
+    for token in (cached, OPENAIRE_REFRESH_TOKEN):
+        if token and token not in candidates:
+            candidates.append(token)
+    return candidates
+
+
+def _token_rejected(exc):
+    status = getattr(exc, "status", None)
+    return isinstance(status, int) and 400 <= status < 500 and status != 429
 
 
 def _save_openaire_refresh_token(refresh_token):
@@ -60,30 +71,40 @@ def _openaire_token():
         now = int(time.time())
         if _OPENAIRE_ACCESS["token"] and _OPENAIRE_ACCESS["expires_at"] > now + 60:
             return _OPENAIRE_ACCESS["token"]
-        refresh_token = _openaire_cached_refresh_token()
-        if not refresh_token:
+        candidates = _candidate_refresh_tokens()
+        if not candidates:
+            _OPENAIRE_LOCAL.note = ""
             return ""
-        url = (
-            "https://services.openaire.eu/uoa-user-management/api/users/getAccessToken?"
-            + urllib.parse.urlencode({"refreshToken": refresh_token})
-        )
-        try:
-            data = fetch_json(url)
-        except RuntimeError:
-            return ""
-        access_token = data.get("access_token", "")
-        if not access_token:
-            return ""
-        try:
-            _save_openaire_refresh_token(data.get("refresh_token") or refresh_token)
-        except OSError:
-            # Caching a rotated token is best-effort; a read-only cache never fails the search.
-            pass
-        _OPENAIRE_ACCESS.update({
-            "token": access_token,
-            "expires_at": now + int(data.get("expires_in", 600)),
-        })
-        return access_token
+        for refresh_token in candidates:
+            url = (
+                "https://services.openaire.eu/uoa-user-management/api/users/getAccessToken?"
+                + urllib.parse.urlencode({"refreshToken": refresh_token})
+            )
+            try:
+                data = fetch_json(url)
+            except RuntimeError as exc:
+                if not _token_rejected(exc):
+                    # Timeout / 429 / 5xx may still rotate upstream: never replay another token.
+                    _OPENAIRE_LOCAL.note = "unavailable"
+                    return ""
+                continue
+            access_token = data.get("access_token", "") if isinstance(data, dict) else ""
+            if not access_token:
+                _OPENAIRE_LOCAL.note = "unavailable"
+                return ""
+            try:
+                _save_openaire_refresh_token(data.get("refresh_token") or refresh_token)
+            except OSError:
+                # Caching a rotated token is best-effort; a read-only cache never fails the search.
+                pass
+            _OPENAIRE_ACCESS.update({
+                "token": access_token,
+                "expires_at": now + int(data.get("expires_in", 600)),
+            })
+            _OPENAIRE_LOCAL.note = ""
+            return access_token
+        _OPENAIRE_LOCAL.note = "rejected"
+        return ""
 
 
 def _openaire_item(item):
@@ -123,9 +144,18 @@ def openaire_search(query: str, limit: int = 10, product_type: str = "",
             params["publicationYear"] = int(publication_year)
         if open_access_only:
             params["accessRightLabel"] = '"Open Access"'
+        _OPENAIRE_LOCAL.note = ""
         token = _openaire_token()
+        note = getattr(_OPENAIRE_LOCAL, "note", "")
         url = "https://api.openaire.eu/graph/v3/research-products?" + urllib.parse.urlencode(params)
-        authentication = "token" if token else "anonymous"
+        if token:
+            authentication = "token"
+        elif note == "rejected":
+            authentication = "anonymous (refresh token rejected)"
+        elif note == "unavailable":
+            authentication = "anonymous (token exchange unavailable)"
+        else:
+            authentication = "anonymous"
         try:
             data = fetch_json(url, headers={"Authorization": f"Bearer {token}"} if token else {})
         except HttpError as exc:

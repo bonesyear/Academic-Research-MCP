@@ -144,6 +144,75 @@ class Lifecycle(PageCase):
         self.assertIn(str(port), str(caught.exception))
 
 
+class OpenAIRECacheInvalidation(PageCase):
+    def setUp(self):
+        super().setUp()
+        self.cache = creds.STORE_DIR / "openaire_token_cache.json"
+
+    def _write_cache(self):
+        self.cache.parent.mkdir(parents=True, exist_ok=True)
+        self.cache.write_text('{"refresh_token": "rotated-old"}', encoding="utf-8")
+
+    def test_changed_openaire_token_clears_cache_after_save_and_keeps_other_fields(self):
+        creds.save({"OPENAIRE_REFRESH_TOKEN": "old-store-rt", "CORE_API_KEY": "keep-key"})
+        self._write_cache()
+        status, _ = self.request(
+            "POST", "/", self.form(token=TOKEN, OPENAIRE_REFRESH_TOKEN="new-store-rt"))
+        self.assertEqual(status, 200)
+        self.assertFalse(self.cache.exists())
+        stored = creds.load()
+        self.assertEqual(stored["OPENAIRE_REFRESH_TOKEN"], "new-store-rt")
+        self.assertEqual(stored["CORE_API_KEY"], "keep-key")
+
+    def test_unchanged_openaire_token_keeps_rotation_cache(self):
+        creds.save({"OPENAIRE_REFRESH_TOKEN": "same-rt"})
+        self._write_cache()
+        status, _ = self.request(
+            "POST", "/", self.form(token=TOKEN, OPENAIRE_REFRESH_TOKEN="same-rt"))
+        self.assertEqual(status, 200)
+        self.assertTrue(self.cache.exists())
+        self.assertEqual(self.cache.read_text(encoding="utf-8"), '{"refresh_token": "rotated-old"}')
+
+    def test_empty_openaire_field_keeps_rotation_cache_and_store_token(self):
+        creds.save({"OPENAIRE_REFRESH_TOKEN": "keep-rt"})
+        self._write_cache()
+        status, _ = self.request(
+            "POST", "/", self.form(token=TOKEN, OPENAIRE_REFRESH_TOKEN="", CORE_API_KEY="k"))
+        self.assertEqual(status, 200)
+        self.assertTrue(self.cache.exists())
+        self.assertEqual(creds.load()["OPENAIRE_REFRESH_TOKEN"], "keep-rt")
+
+    def test_failed_store_save_keeps_rotation_cache(self):
+        creds.save({"OPENAIRE_REFRESH_TOKEN": "old-store-rt"})
+        self._write_cache()
+        with mock.patch.object(creds, "save", side_effect=OSError("disk full")):
+            status, _ = self.request(
+                "POST", "/", self.form(token=TOKEN, OPENAIRE_REFRESH_TOKEN="new-store-rt"))
+        self.assertEqual(status, 500)
+        self.assertTrue(self.cache.exists())
+        self.assertEqual(creds.load()["OPENAIRE_REFRESH_TOKEN"], "old-store-rt")
+
+    def test_locked_cache_does_not_fail_successful_save(self):
+        creds.save({"OPENAIRE_REFRESH_TOKEN": "old-store-rt"})
+        self._write_cache()
+        with mock.patch.object(Path, "unlink", side_effect=OSError("locked")):
+            status, _ = self.request(
+                "POST", "/", self.form(token=TOKEN, OPENAIRE_REFRESH_TOKEN="new-store-rt"))
+        self.assertEqual(status, 200)
+        self.assertTrue(self.cache.exists())
+        self.assertEqual(creds.load()["OPENAIRE_REFRESH_TOKEN"], "new-store-rt")
+
+    def test_env_override_cache_path_is_also_cleared(self):
+        env_cache = self.cache.parent / "custom" / "override.json"
+        env_cache.parent.mkdir(parents=True, exist_ok=True)
+        env_cache.write_text('{"refresh_token": "override-rt"}', encoding="utf-8")
+        self._write_cache()
+        with mock.patch.dict("os.environ", {"OPENAIRE_TOKEN_CACHE": str(env_cache)}):
+            creds.invalidate_openaire_token_cache()
+        self.assertFalse(env_cache.exists())
+        self.assertFalse(self.cache.exists())
+
+
 class PageContent(PageCase):
     def test_page_lists_every_source_with_kind_and_apply_entry(self):
         _, page = self.request("GET", f"/?token={TOKEN}")

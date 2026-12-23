@@ -12,3 +12,10 @@
 - 项目目前**没有任何示例配置模板**，需新增一份不含真实凭据的模板。
 - 发布流水线 `build_portable.py` 现在凭据缺失即构建失败、且把凭据打进包——必须重写。
 - 多个安装共享同一份用户凭据。
+
+## 补录：OpenAIRE 缓存优先级、回退与换 token 失效（2026-12-23）
+
+用户共享同一份用户级凭据与轮换缓存，会带来「改了凭据文件却被旧轮换缓存遮蔽」的问题。在不改凭据存储格式与 OpenAIRE 缓存 JSON 格式（`{"refresh_token": ...}`）的前提下补充两条规则：
+
+- **候选顺序**：后端按「缓存中的 `refresh_token` → 凭据文件/env 的 `OPENAIRE_REFRESH_TOKEN`」去重排序逐个换票。仅当上游以明确 4xx（非 429）拒绝时才尝试下一个候选；网络超时、429、5xx 视为暂时不可用立即停止，不向另一个候选重放。任一候选成功即把轮换后的新 refresh token 写回缓存（缓存不可写仍为 best-effort），因此缓存失效而凭据文件有效时会自愈缓存。所有候选均被拒时返回空 token，并通过 `openaire_search` 既有 `authentication` 字段标出 `anonymous (refresh token rejected)` 或 `anonymous (token exchange unavailable)`，不再把静默匿名伪装成正常 token 模式。
+- **保存新 token 清缓存**：配置页在保存了与旧值不同的非空 `OPENAIRE_REFRESH_TOKEN` 后清除轮换缓存（详见 ADR-0016）。绕过配置页直接改 `credentials.json` 不会自动清缓存，但后端上述回退仍会在旧缓存被 4xx 拒绝时尝试凭据文件里的新值。
