@@ -536,7 +536,7 @@ def _query_strategy(intent, f, primary, fallbacks, from_date, to_date):
             "then_filter": "title/abstract relevance; label preprint vs formal acceptance separately",
         }
     if "pubmed" in backends:
-        qs["pubmed"] = {"filters": "discipline terms + study type (RCT/systematic review/meta-analysis) + population; do not extrapolate across drugs/populations"}
+        qs["pubmed"] = {"filters": "first pass broad (core topic/drug terms only); add study type (RCT/systematic review/meta-analysis), population, author, journal or date filters only when results are too many or precision is required; if a filtered query returns 0 results, drop filters and retry; do not extrapolate across drugs/populations"}
     if "datacite" in backends:
         qs["datacite"] = {"resourceTypeGeneral": "Dataset", "verify_type": "confirm resourceTypeGeneral=Dataset; exclude paper/data-paper/image/physical object",
                           "keep_fields": ["DOI", "format", "spatial/temporal coverage", "license", "access URL"], "unknown_fields": "mark unknown"}

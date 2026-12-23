@@ -240,7 +240,7 @@ class TwoHundredFailures(Base):
     def test_a_transient_error_body_recovers_on_the_next_attempt(self):
         script = [FakeResponse("<eSearchResult><ERROR>busy</ERROR></eSearchResult>"),
                   FakeResponse(ESEARCH)]
-        payload, calls, _ = call(script, pm.pubmed_search_articles, "graphene")
+        payload, calls, _ = call(script, pm.pubmed_search_articles, "graphene", summary_count=0)
         self.assertEqual(len(calls), 2)
         self.assertEqual(payload["pmids"], ["111", "222"])
 
@@ -298,8 +298,9 @@ class TransportOwnership(Base):
         self.assertTrue(payload["retryable"])
 
     def test_second_call_to_the_host_is_spaced_by_the_transport_gate(self):
-        call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene")
-        _, _, slept = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene")
+        call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene", summary_count=0)
+        _, _, slept = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                           summary_count=0)
         waits = [args[0] for args, _ in slept.call_args_list]
         self.assertEqual(len(waits), 1)
         self.assertTrue(0 < waits[0] <= 0.34)
@@ -319,11 +320,12 @@ class TransportOwnership(Base):
 
 class SearchArticles(Base):
     def test_filters_are_appended_in_order_and_reported(self):
-        payload, _, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
-                              min_date="2020-01-01", max_date="2024", author="Ada One",
-                              journal="Nature", mesh_terms=["Graphite", "Graphene"],
-                              language="eng", has_abstract=True, free_full_text=True,
-                              species="humans", publication_types=["Review"])
+        payload, calls, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
+                                 min_date="2020-01-01", max_date="2024", author="Ada One",
+                                 journal="Nature", mesh_terms=["Graphite", "Graphene"],
+                                 language="eng", has_abstract=True, free_full_text=True,
+                                 species="humans", publication_types=["Review"],
+                                 summary_count=0)
         self.assertEqual(payload["query"], "graphene")
         self.assertEqual(
             payload["effectiveQuery"],
@@ -337,6 +339,18 @@ class SearchArticles(Base):
         self.assertEqual(payload["totalFound"], 120)
         self.assertEqual(payload["pmids"], ["111", "222"])
         self.assertEqual(payload["summaries"], [])
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("usehistory", query_of(calls))
+
+    def test_summary_count_defaults_to_five(self):
+        payload, calls, _ = call([FakeResponse(ESEARCH), FakeResponse(ESUMMARY_V2)],
+                                 pm.pubmed_search_articles, "graphene")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(query_of(calls, 0)["usehistory"], ["y"])
+        self.assertEqual(query_of(calls, 1)["retmax"], ["2"])
+        self.assertEqual(len(payload["summaries"]), 1)
+        self.assertEqual(payload["summaries"][0]["authors"],
+                         "Ada One, Bo Two, Cy Three, et al.")
 
     def test_a_half_open_date_range_is_not_applied(self):
         payload, _, _ = call([FakeResponse(ESEARCH)], pm.pubmed_search_articles, "graphene",
@@ -798,6 +812,34 @@ class FetchFulltext(Base):
             {"title": "Introduction", "label": "1", "text": "First para.\n\nSecond para.",
              "subsections": [{"title": "Sub", "text": "Sub para."}]}])
         self.assertNotIn("references", article)
+
+    def test_compact_authors_formats_brief_string(self):
+        contrib = "".join(
+            f'<contrib contrib-type="author"><name><surname>Last{i}</surname>'
+            f'<given-names>Given{i}</given-names></name></contrib>'
+            for i in range(1, 31)) + '<contrib><collab>The Consortium</collab></contrib>'
+        xml = PMC_ARTICLESET.replace(
+            PMC_ARTICLESET[PMC_ARTICLESET.index("<contrib-group>"):
+                           PMC_ARTICLESET.index("</contrib-group>") + len("</contrib-group>")],
+            f"<contrib-group>{contrib}</contrib-group>")
+        full, _, _ = call([FakeResponse(xml)], pm.pubmed_fetch_fulltext, pmcids=["PMC9999999"])
+        compact, _, _ = call([FakeResponse(xml)], pm.pubmed_fetch_fulltext, pmcids=["PMC9999999"],
+                             compact_authors=True)
+        self.assertEqual(len(full["articles"][0]["authors"]), 31)
+        self.assertEqual(compact["articles"][0]["authors"],
+                         "Given1 Last1, Given2 Last2, Given3 Last3, et al.")
+        self.assertLess(len(json.dumps(compact["articles"][0]["authors"])),
+                        len(json.dumps(full["articles"][0]["authors"])) / 5)
+        self.assertEqual(compact["articles"][0]["sections"], full["articles"][0]["sections"])
+
+    def test_compact_authors_handles_collective_and_absent_authors(self):
+        payload, _, _ = call([FakeResponse(PMC_ARTICLESET)], pm.pubmed_fetch_fulltext,
+                             pmcids=["PMC9999999"], compact_authors=True)
+        self.assertEqual(payload["articles"][0]["authors"], "Ada One, The Consortium")
+        bare = "<pmc-articleset><article><body><p>Body text.</p></body></article></pmc-articleset>"
+        payload, _, _ = call([FakeResponse(bare)], pm.pubmed_fetch_fulltext,
+                             pmcids=["PMC123"], compact_authors=True)
+        self.assertNotIn("authors", payload["articles"][0])
 
     def test_the_filter_only_sees_top_level_sections(self):
         payload, _, _ = call([FakeResponse(PMC_ARTICLESET)], pm.pubmed_fetch_fulltext,

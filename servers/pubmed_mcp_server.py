@@ -1184,7 +1184,7 @@ def pubmed_search_articles(
     has_abstract: bool | None = None,
     free_full_text: bool | None = None,
     species: str | None = None,
-    summary_count: int = 0,
+    summary_count: int = 5,
 ) -> str:
     """Search PubMed and return PMIDs plus optional brief summaries. Filters are appended to the
     query in this order: date range (min_date and max_date together, e.g. "2020-01" or "2020"),
@@ -1192,7 +1192,8 @@ def pubmed_search_articles(
     species. Returns query, effectiveQuery (with every filter applied), appliedFilters, totalFound
     (full match count), offset, pmids, summaries (pmid, title, authors, source, pubDate, doi,
     pmcId, pmcUrl, pubmedUrl), searchUrl and an optional notice when the page is empty or the
-    offset overshot. summary_count (0-50) requests that many brief summaries."""
+    offset overshot. summary_count (0-50, default 5) requests that many brief summaries; pass 0
+    to return PMIDs only (skips the extra summary request)."""
     def run():
         _require_range(max_results, 1, 1000, "max_results")
         _require_range(summary_count, 0, 50, "summary_count")
@@ -1329,15 +1330,18 @@ def pubmed_fetch_fulltext(
     include_references: bool = False,
     max_sections: int | None = None,
     sections: list[str] | None = None,
+    compact_authors: bool = False,
 ) -> str:
     """Fetch PMC full text as structured sections. Give exactly one of pmcids or pmids (1-10 each);
     pmids are converted to PMC IDs first. Each article carries pmcId, pmid, doi, title, authors,
     affiliations, journal, publicationDate, abstract, keywords, sections (title, label, text,
     subsections) and pmcUrl, plus references when include_references is true. sections filters by
-    section title (case-insensitive substring) and max_sections (1-50) truncates. Section text is
-    capped to a 200,000-character per-response budget, with a notice when content is cut. Articles
-    missing from PMC are reported in unavailablePmcIds; PMIDs without a PMC copy are reported in
-    unavailable with the reason and, when an open-access copy exists, its sourceUrl."""
+    section title (case-insensitive substring) and max_sections (1-50) truncates. compact_authors
+    (default false) returns authors as a brief string (first 3 names then "et al.", as in search
+    summaries) instead of per-author objects. Section text is capped to a 200,000-character
+    per-response budget, with a notice when content is cut. Articles missing from PMC are
+    reported in unavailablePmcIds; PMIDs without a PMC copy are reported in unavailable with the
+    reason and, when an open-access copy exists, its sourceUrl."""
     def run():
         if bool(pmcids) == bool(pmids):
             raise ValueError("Provide exactly one of pmcids or pmids.")
@@ -1376,6 +1380,12 @@ def pubmed_fetch_fulltext(
                         use_post=len(pmc_ids) > 5), "pmc-articleset", "PMC EFetch")
             for node in root.findall("article"):
                 record = _pmc_article(node)
+                if compact_authors and record.get("authors"):
+                    names = [(author["collectiveName"] if author.get("collectiveName") else
+                              " ".join(part for part in (author.get("givenNames"),
+                                                        author.get("lastName")) if part))
+                             for author in record["authors"]]
+                    record["authors"] = _format_esummary_authors([n for n in names if n])
                 wanted = [value.lower() for value in sections] if sections else None
                 if wanted:
                     record["sections"] = [section for section in record["sections"]
