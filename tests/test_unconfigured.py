@@ -109,6 +109,7 @@ class DispatchBackstop(StoreIsolation, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["missing"], ["CORE_API_KEY"])
         self.assertEqual(body["apply_url"], "https://core.ac.uk/services/api")
         self.assertIn("academic_setup.py", body["setup_command"])
+        self.assertIn("&step=form", body["message"])
         self.assertTrue(body["credentials_path"].endswith("credentials.json"))
         self.assertNotIn("tvly-secret", json.dumps(body))
 
