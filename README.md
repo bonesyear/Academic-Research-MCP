@@ -1,20 +1,22 @@
 # academic-research
 
+**[中文说明](#zh) ｜ [English](#en)**
+
+<a id="zh"></a>
+
 **面向学术问答与文献调研的 MCP 网关**：一句自然语言问题，先离线规划检索路由与调用预算，再按需跨 11 个学术库（OpenAlex、PubMed、arXiv、Semantic Scholar 等）+ 2 个网页搜索源查文献、追引用、取合法开放全文。
 
 - **一个入口接入 13 个源**：56 个后端工具 + `academic_route`（规划）与 `academic_status`（状态）共 58 个工具；纯 Python，**不需要 Node / npx**。
 - **零凭据即可启动**：安装包不含任何 key 或邮箱；缺必填凭据时返回带申请入口和配置命令的「未配置」结果，而不是上游报错或伪装成空结果。
 - **效率优先于穷举**：默认计划聚焦主后端与必要备选，避免全源轮询撑爆上下文、拖长尾延迟；是否强制按计划执行可开关。
 
-> **English:** MCP gateway for evidence-grounded academic research: deterministic offline routing and budget guardrails across 11 scholarly APIs (OpenAlex, PubMed, arXiv, Semantic Scholar...) + 2 web search sources, with citation tracking and open-access full text. 58 tools, zero API keys required to start, pure Python (no Node). `pip install academic-research`
-
 版本变更记录见 [CHANGELOG.md](https://github.com/bonesyear/Academic-Research-MCP/blob/main/CHANGELOG.md) 与 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)（含每次发版的验证摘要）。
 
-**目录**：[能做什么](#quickstart-what) · [快速开始](#quickstart) · [配置凭据](#credentials) · [各源与申请入口](#sources) · [路由门禁](#routing) · [环境变量](#env) · [已知边界](#limits) · [许可证](#license)
+**目录**：[能做什么](#zh-what) · [快速开始](#zh-start) · [配置凭据](#zh-credentials) · [各源与申请入口](#zh-sources) · [路由门禁](#zh-routing) · [环境变量](#zh-env) · [已知边界](#zh-limits) · [许可证](#zh-license)
 
 ---
 
-<a id="quickstart-what"></a>
+<a id="zh-what"></a>
 ## 能做什么
 
 典型闭环（三步）：
@@ -27,12 +29,12 @@
 - **核对一个论断**：拿到 PMID / PMCID 后用 `pubmed_fetch_fulltext` 读取 PMC 开放全文，用 `sections` / `max_sections` 定向读取指定章节，核对原文实验数字与摘要是否一致。
 - **查开放获取与配套材料**：通过 Unpaywall / OpenAIRE 查合法开放获取位置与状态，通过 Europe PMC 查全文与预印本信息，通过 DataCite 发现相关数据集，用 Crossref / OpenCitations 补齐 DOI 与引文关系。
 
-<a id="quickstart"></a>
+<a id="zh-start"></a>
 ## 快速开始
 
 ### 1. 安装
 
-环境要求：Python `>=3.10`（Windows 为实测平台，详见[已知边界](#limits)）。依赖（`mcp`、`anyio`、`pydantic`）由 pip 自动安装。
+环境要求：Python `>=3.10`（Windows 为实测平台，详见[已知边界](#zh-limits)）。依赖（`mcp`、`anyio`、`pydantic`）由 pip 自动安装。
 
 ```bash
 python -m venv .venv
@@ -85,7 +87,7 @@ python -m academic_research.launcher
 - 网关会并发拉起 13 个后端子进程。**进程状态（`status`）和凭据状态（`credential_state`）是两回事**：进程 `ready` 只代表子进程活着；凭据状态 `ready` / `degraded` / `unconfigured` 才表示本地凭据填写情况。
 - 缺必填凭据的源不会让网关启动失败，也不会假装返回空结果。调用 `academic_status` 可查看各后端状态、缺失凭据、申请入口与可匿名工具（当前 13 个源中有 10 个至少提供一个匿名工具）。
 
-<a id="credentials"></a>
+<a id="zh-credentials"></a>
 ## 配置凭据（统一网页）
 
 任一「未配置」工具的返回体里都带 `apply_url` 与 `setup_command`，直接复制 `setup_command` 在终端执行即可；也可手动运行安装目录内的 `servers/academic_setup.py`：
@@ -96,7 +98,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 可选参数：`--port N`、`--no-browser`（也可设环境变量 `ACADEMIC_SETUP_PORT`）。
 
-> **关于说明首页的版本提示**：从 `1.0.5` 起（请以 [CHANGELOG](https://github.com/bonesyear/Academic-Research-MCP/blob/main/CHANGELOG.md) 与 PyPI 实际发布版本为准），打开链接会先显示一页**网关简介、优势与简化架构说明**（不填也不读取任何 key），点击「我已了解，进入凭据设置」再进入凭据表单；在 URL 后加 `&step=form` 可直达表单。`1.0.4` 及更早版本会直接打开凭据表单，属正常现象。
+> **说明首页版本提示**：自 `1.0.5` 起，打开链接会先显示一页**网关简介、优势与简化架构说明**（不填也不读取任何 key），点击「我已了解，进入凭据设置」再进入凭据表单；在 URL 后加 `&step=form` 可直达表单。`1.0.4` 及更早版本会直接打开凭据表单，属正常现象。可用 `python -m pip show academic-research` 查看当前安装版本。
 
 配置页的安全边界：
 
@@ -115,7 +117,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 - **弹窗生命周期**：弹窗子进程由网关以当前解释器分离启动，后台线程在工具调用时检查是否需要弹页；自动唤起的页面闲置 `1800` 秒自动退出（手动运行 `academic_setup.py` 默认不超时），保存后链接失效并关闭服务。
 - **浏览器未自动打开**：带 token 的完整 URL 会以 `0600` 权限写入 `~/.academic-research/setup_url.txt`（服务关闭时删除），供无头 / 远程桌面环境手动打开。
 
-<a id="sources"></a>
+<a id="zh-sources"></a>
 ## 各源与申请入口
 
 | 源 | 凭据 | 是否必需 | 申请入口 |
@@ -161,7 +163,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 </details>
 
-<a id="routing"></a>
+<a id="zh-routing"></a>
 ## 路由门禁
 
 `academic_route` 离线产出确定性检索计划（意图、子目标、主备后端、停止条件）。计划本身不是证据，最终答案必须来自真实工具返回。
@@ -171,7 +173,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 - **预算边界**：`max_backends` 入参默认为 `2`（允许 `1`–`3`）；部分意图有更低硬上限（`doi_metadata`、`dataset_discovery`、高被引压力的 `citations` 上限为 `2`，其余为 `3`），超限请求会被压缩并标注 `budget_clamped`。`max_calls` 由服务端按意图绑定（如纯 DOI 查询 `1`、DOI+全文 `2`），不接受入参覆盖。
 - **记账时机与防绕过**：门禁通过后才记账；通过门禁但因缺凭据返回 `unconfigured` 或因启动后新存凭据返回 `restart_required` 的调用同样消耗 `max_calls`。注册表是进程内 **128 项 LRU**：同一 `plan_id` 未被淘汰时重注册不清零预算，被淘汰的 `plan_id` 一律判为无效（`ROUTE_PLAN_INVALID`）。预算耗尽分别报 `ROUTE_BUDGET_EXCEEDED`（源数）与 `ROUTE_CALL_BUDGET_EXCEEDED`（调用数）。
 
-<a id="env"></a>
+<a id="zh-env"></a>
 ## 环境变量
 
 | 变量 | 默认 | 作用 |
@@ -199,7 +201,7 @@ python <安装目录>/academic_research/servers/academic_setup.py
 
 源码检出里可能带一个 `vendor/` 目录，用于在缺少 `mcp` / `pydantic` 时离线兜底。它**不是安装包的一部分，也不是运行时前提**；已通过 pip 安装依赖时完全不需要它。
 
-<a id="limits"></a>
+<a id="zh-limits"></a>
 ## 已知边界
 
 - **平台验证**：Windows 为实测平台；macOS / Linux **未在真机上验证**，跨平台能力仅来自 pip wheel 的平台匹配。
@@ -208,7 +210,224 @@ python <安装目录>/academic_research/servers/academic_setup.py
 - **门禁性质**：路由门禁用于规范 Agent 的检索行为，**不防御恶意绕过**。
 - **多进程形态**：网关为每后端一个独立子进程，未合并为单进程（以此换取故障隔离）。
 
-<a id="license"></a>
+<a id="zh-license"></a>
 ## 许可证
 
 Apache-2.0，见 [LICENSE](https://github.com/bonesyear/Academic-Research-MCP/blob/main/LICENSE) 与 [NOTICE](https://github.com/bonesyear/Academic-Research-MCP/blob/main/NOTICE)。`servers/` 下的后端适配器是若干上游 MCP 服务的**行为移植**（请求/响应行为重写），未再分发上游源码；上游名称与许可证列在 NOTICE 中。
+
+---
+
+**[中文说明 ↑](#zh) ｜ [English](#en)**
+
+<a id="en"></a>
+
+# academic-research (English)
+
+**An MCP gateway for academic Q&A and literature research**: ask in natural language. It plans a retrieval route and call budget offline first, then queries 11 scholarly APIs (OpenAlex, PubMed, arXiv, Semantic Scholar, etc.) plus 2 web search sources on demand for papers, citations, and legal open-access full text.
+
+- **One entry point for 13 sources**: 56 backend tools plus `academic_route` (planning) and `academic_status` (status), 58 tools in total. Pure Python, **no Node / npx required**.
+- **Zero-credential startup**: the package ships with no keys or emails. Sources missing required credentials return a structured `unconfigured` result with an apply URL and setup command — never an upstream error disguised as empty results, and never fake zero results.
+- **Efficiency over exhaustive fan-out**: plans focus on primary and necessary fallback sources by default, avoiding context bloat, duplicate records, and tail-latency spikes from querying everything. Hard enforcement of plans is optional.
+
+See [CHANGELOG.md](https://github.com/bonesyear/Academic-Research-MCP/blob/main/CHANGELOG.md) and [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases) for release notes and verification summaries.
+
+**Contents**: [What it does](#en-what) · [Quick start](#en-start) · [Credentials](#en-credentials) · [Sources & apply links](#en-sources) · [Route guard](#en-routing) · [Environment variables](#en-env) · [Known limits](#en-limits) · [License](#en-license)
+
+<a id="en-what"></a>
+## What it does
+
+The typical three-step loop:
+
+1. **Offline planning**: call `academic_route` to get a deterministic retrieval plan — intent, primary/fallback backends, `max_calls` / `max_backends` budgets, and stop conditions. **Planning makes no upstream requests, and a plan is not evidence.**
+2. **On-demand retrieval**: call backend search, citation, and full-text tools according to the plan (or named directly). Cross-source checking is executed step by step by the agent.
+3. **Answer from real returns**: distinguish evidence levels (bibliographic metadata / abstracts / full-text passages) rather than treating abstracts as full-text findings.
+
+- **Survey a direction**: find representative papers across OpenAlex / Semantic Scholar / PubMed / arXiv, trace citing and cited works, and separate preprints from peer-reviewed versions.
+- **Verify a claim**: given a PMID / PMCID, use `pubmed_fetch_fulltext` to read PMC open full text and target specific sections with `sections` / `max_sections` to check whether experimental numbers match the abstract.
+- **Find OA and companion materials**: locate legal open-access copies via Unpaywall / OpenAIRE, read full text and preprints via Europe PMC, discover related datasets via DataCite, and complete DOI / citation links via Crossref / OpenCitations.
+
+<a id="en-start"></a>
+## Quick start
+
+### 1. Install
+
+Requirement: Python `>=3.10` (Windows is the tested platform; see [Known limits](#en-limits)). Dependencies (`mcp`, `anyio`, `pydantic`) are installed automatically by pip.
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate   macOS/Linux: source .venv/bin/activate
+pip install academic-research
+```
+
+Install from source (run inside the repository root after cloning):
+
+```bash
+pip install .
+```
+
+### 2. Connect your MCP client
+
+This is a **stdio MCP server, normally spawned and kept alive by your MCP client** — you do not need to keep it running manually in a terminal. Add it to your client's MCP configuration file (e.g., `claude_desktop_config.json` for Claude Desktop, or the MCP server config for Kimi / Cursor / Qoder):
+
+```json
+{
+  "mcpServers": {
+    "academic-research": {
+      "command": "academic-research",
+      "args": [],
+      "env": { "PYTHONUTF8": "1" }
+    }
+  }
+}
+```
+
+Restart / reconnect the MCP connector in your client to load the `academic-research` tools.
+
+<details>
+<summary>Manual launch (for debugging installation)</summary>
+
+Start the stdio service with the console script, or the equivalent module form if the script is not on your `PATH`:
+
+```bash
+academic-research
+# or
+python -m academic_research.launcher
+```
+
+</details>
+
+### 3. Zero-credential startup and status semantics
+
+The package ships only the **zero-credential config template** `config/mcp.servers.template.json`: a fresh install **starts without copying or editing any config file**.
+
+- Config resolution order: `ACADEMIC_MCP_CONFIG` path if set → `config/mcp.servers.json` in the install directory if present → otherwise the bundled template.
+- The gateway spawns 13 backend subprocesses concurrently. **Process status (`status`) and credential state (`credential_state`) are different facts**: process `ready` only means the subprocess is alive; credential states `ready` / `degraded` / `unconfigured` report local credential presence.
+- Sources lacking required credentials do not block gateway startup or fake empty results. Call `academic_status` for per-backend status, missing credentials, apply URLs, and anonymous-capable tools (currently 10 of the 13 sources offer at least one anonymous tool).
+
+<a id="en-credentials"></a>
+## Configuring credentials (local web page)
+
+Any `unconfigured` tool response includes `apply_url` and `setup_command`. Copy and run `setup_command` in a terminal, or run `servers/academic_setup.py` inside the install directory directly:
+
+```bash
+python <install_dir>/academic_research/servers/academic_setup.py
+```
+
+Optional flags: `--port N`, `--no-browser` (or set environment variable `ACADEMIC_SETUP_PORT`).
+
+> **Version note on the intro page**: starting with `1.0.5`, opening the link first shows an **intro page with an overview, key advantages, and a simplified architecture diagram** (it neither reads nor asks for any key). Click "我已了解，进入凭据设置" (Enter credential setup) to open the credential form; append `&step=form` to the URL to jump straight to the form. Versions `1.0.4` and older open the form directly, which is expected. Check your installed version with `python -m pip show academic-research`.
+
+Security boundaries of the setup page:
+
+- Binds only to loopback `127.0.0.1`, default port `8765`; if the port is occupied it **exits with an error and never silently switches ports**.
+- One-time page-link token authentication (protects page access and form submissions; unrelated to the API keys/tokens you type). The token in the URL is never logged.
+- Viewing the intro page or form (GET) **does not burn the token**; the link is only invalidated and the server closed after a successful credential save (POST).
+- Submitted values are never echoed back; responses use `no-store` and `no-referrer`. Credentials are written to user-level `~/.academic-research/credentials.json` (`0600`), **outside the install directory**, so upgrades/reinstalls never overwrite or distribute them.
+- **You must restart / reconnect the MCP connector after saving** (the gateway does not restart running backend subprocesses automatically).
+
+### Daily auto-prompt and how to turn it off
+
+- **When it pops up**: while any non-PubMed field is missing (including optional rate-limit keys like OpenAlex / Semantic Scholar), the gateway opens the setup page once per day on the first tool call. Once all non-PubMed fields are filled, it stops prompting.
+- **PubMed exception**: `NCBI_API_KEY` sits in the final "PubMed 可选 key" (Optional PubMed key) section. Searching works without it; **leaving it blank never triggers a prompt and never consumes the daily marker** (if another non-PubMed field is missing that day, prompting still happens normally).
+- **Page toggle**: click "不再自动弹出" (Do not auto-open) at the top of the form. It writes only the marker file `~/.academic-research/.setup_prompt_disabled`, does not change credentials, and keeps the page open. Click "重新开启每日提醒" (Re-enable daily reminder) to re-enable.
+- **Environment variable (force off)**: set `ACADEMIC_SETUP_PROMPT=0` on the gateway (`false` / `no` / `off` also work). It overrides the page toggle and suits headless setups; the page shows "正在强制关闭" (Force-disabled) honestly.
+- **Popup lifecycle**: the popup child process is spawned detached with the current interpreter, and a background thread checks on tool calls whether a prompt is due. Auto-spawned pages exit after `1800` seconds idle (manually started pages have no idle timeout by default). Saving invalidates the link and shuts the server down.
+- **If the browser does not open automatically**: the full token URL is written with `0600` permissions to `~/.academic-research/setup_url.txt` (deleted on shutdown) for headless or remote-desktop users to open manually.
+
+<a id="en-sources"></a>
+## Sources & credential apply links
+
+| Source | Credential | Required? | Apply link |
+| --- | --- | --- | --- |
+| OpenAlex | `OPENALEX_API_KEY` | Optional (rate limit only) | [Apply](https://help.openalex.org/api/authentication/) |
+| Semantic Scholar | `SEMANTIC_SCHOLAR_API_KEY` | Optional (rate limit only) | [Apply](https://www.semanticscholar.org/product/api) |
+| PubMed | `NCBI_API_KEY` | Optional (3→10 req/s; no prompt if blank) | [Apply](https://account.ncbi.nlm.nih.gov/) |
+| arXiv | None | Not needed | — |
+| Crossref | None (contact email only aids polite pool) | Not needed | — |
+| CORE | `CORE_API_KEY` | **Required** | [Apply](https://core.ac.uk/services/api) |
+| Europe PMC | None | Not needed | — |
+| OpenAIRE | `OPENAIRE_REFRESH_TOKEN` | Optional (higher rate quota) | [Apply](https://graph.openaire.eu/docs/apis/authentication/) |
+| DataCite | None | Not needed | — |
+| Unpaywall | Contact email | **Required** | [Apply](https://unpaywall.org/products/api) |
+| OpenCitations | `OPENCITATIONS_ACCESS_TOKEN` | Optional | [Apply](https://opencitations.net/accesstoken) |
+| Tavily | `TAVILY_API_KEY` | **Required** (`tavily_search` / `tavily_extract` work keyless) | [Apply](https://tavily.com/) |
+| Serper | `SERPER_API_KEY` | **Required** | [Apply](https://serper.dev/) |
+
+**Unified contact email**: entered once on the setup page and resolved in the order `ACADEMIC_CONTACT_EMAIL` → `UNPAYWALL_EMAIL` → `OPENALEX_DEFAULT_EMAIL` (required for Unpaywall; puts Crossref in the polite pool; treated as a contact address by NCBI / PMC without raising rate limits). It is sent in the `User-Agent` to all backend hosts and as an `email` query parameter to Unpaywall, NCBI E-utilities, and PMC. **The package contains no hardcoded default email.**
+
+### OpenAIRE refresh token and rotation cache
+
+Anonymous search works without a token; a token only raises rate quota. **Enter a refresh token (offline token), not a Personal access token** (the access token at the top of the personal page lasts about 1 hour and is rejected during token exchange). Details on rotation, caching, and fallback:
+
+<details>
+<summary><strong>Expand OpenAIRE cache and authentication state details</strong></summary>
+
+- **Get a refresh token**: open https://develop.openaire.eu/personal-token (complete https://develop.openaire.eu/personal-info first on first use) and click **Get a refresh token** (valid ~1 month). Official rule: **clicking again issues a new token and invalidates previously issued refresh tokens**.
+- **Normal rotation**: the backend exchanges the refresh token for a short-lived access token and atomically writes the upstream-rotated refresh token to `~/.academic-research/openaire_token_cache.json` (`0600`; if `OPENAIRE_TOKEN_CACHE` is non-empty in the process environment, that path is used instead). The rotated result in cache is the latest issued value and normally **takes precedence over the initial value in `credentials.json`**.
+- **Changing the token clears the cache**: submitting a **non-empty `OPENAIRE_REFRESH_TOKEN` that differs from the stored value** on the setup page deletes the cache file (including any `OPENAIRE_TOKEN_CACHE` override) immediately after `credentials.json` is saved. Unchanged values, blank fields, or failed saves do not delete the cache, and a cache-cleanup failure never turns a successful save into an error. **If you edit `credentials.json` manually outside the setup page, delete `openaire_token_cache.json` yourself before reconnecting.**
+- **Fallback to credential store on invalid cache**: when the cached refresh token is explicitly rejected with a 4xx (excluding 429), the backend tries `OPENAIRE_REFRESH_TOKEN` from `credentials.json` once; on success it writes back the new token to self-heal. Network timeouts, 429, or 5xx do not retry the next candidate (avoiding replay of rotated tokens). If both are invalid, search falls back to anonymous access.
+- **Scope**: after saving credentials, you must **restart / reconnect the MCP connector** so backend subprocesses are relaunched with the new environment. `academic_status` `credential_state` only checks local presence of values, not upstream token validity.
+
+Values of the `authentication` field returned by `openaire_search`:
+
+| Value | Meaning |
+| --- | --- |
+| `token` | Authenticated with a token |
+| `anonymous` | Plain anonymous query with no token configured |
+| `anonymous (refresh token rejected)` | Candidate refresh tokens all rejected with upstream 4xx |
+| `anonymous (token exchange unavailable)` | Token exchange failed temporarily (timeout / 429 / 5xx) |
+| `anonymous (expired token ignored)` | Search API reported expired token or 401/403; retried anonymously without Authorization |
+
+</details>
+
+<a id="en-routing"></a>
+## Route guard (budget enforcement)
+
+`academic_route` produces a deterministic retrieval plan offline (intent, subgoals, primary/fallback backends, stop conditions). A plan is not evidence; final answers must come from real tool returns.
+
+- **Off by default**: with `ACADEMIC_ROUTE_ENFORCE=0`, the agent may call backend tools directly; `academic_route` serves as a planning recommendation.
+- **Enforced mode (`ACADEMIC_ROUTE_ENFORCE=1`)**: every backend tool call must carry a registered `plan_id`, and fallback calls also require a non-empty `route_reason`. Calls exceeding planned `max_backends` (distinct backends) or the server-bound `max_calls` (total calls) are rejected before reaching upstream.
+- **Budget boundaries**: `max_backends` defaults to `2` (allowed `1`–`3`); some intents have lower hard caps (`2` for `doi_metadata`, `dataset_discovery`, and high-citation-pressure `citations`; `3` otherwise). Requests above the cap are clamped and marked `budget_clamped`. `max_calls` is bound by the server per intent (e.g., `1` for pure DOI metadata, `2` for DOI + open full text) and cannot be set via tool input.
+- **Accounting and anti-bypass**: budget is charged only after passing all pre-dispatch guards; calls that pass but return `unconfigured` (missing credential) or `restart_required` (credential saved after process start) still consume `max_calls`. The registry is an in-process **128-entry LRU**: re-registering a non-evicted `plan_id` never resets its budget, and an evicted `plan_id` is always invalid (`ROUTE_PLAN_INVALID`). Budget exhaustion reports `ROUTE_BUDGET_EXCEEDED` (backend count) or `ROUTE_CALL_BUDGET_EXCEEDED` (call count).
+
+<a id="en-env"></a>
+## Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ACADEMIC_MCP_CONFIG` | Auto-select working config or template | Path to the backend launch config file |
+| `ACADEMIC_GATEWAY_STARTUP_TIMEOUT` | `60` | Backend process startup timeout (seconds) |
+| `ACADEMIC_GATEWAY_CALL_TIMEOUT` | `120` | Per-call timeout (seconds); HTTP transport total deadline defaults to `0.75` of this |
+| `ACADEMIC_ROUTE_ENFORCE` | `0` | Set to `1` to enable `plan_id` route guard |
+| `ACADEMIC_SETUP_PROMPT` | Unset (enabled) | Set to `0` / `false` / `no` / `off` to force-disable daily prompts (overrides page toggle) |
+| `ACADEMIC_SETUP_PORT` | `8765` | Setup page port (`1`–`65535`; invalid values fall back to `8765` during auto-prompt, but fail loudly for CLI `--port`) |
+| `PYTHONUTF8` | — | Recommended `1` to avoid Windows encoding issues |
+
+**Host connector environment overrides**: the packaged manifest `kimi.plugin.json` fixes `PYTHONUTF8=1`, `ACADEMIC_GATEWAY_STARTUP_TIMEOUT=300`, and `ACADEMIC_GATEWAY_CALL_TIMEOUT=300` in `mcpServers.academic-research.env` (making the transport deadline `225` seconds). When adding environment variables in your host connector config, edit the host `env` object as a whole to keep these three and append yours (for example, to disable daily prompts):
+
+```json
+"env": {
+  "PYTHONUTF8": "1",
+  "ACADEMIC_GATEWAY_STARTUP_TIMEOUT": "300",
+  "ACADEMIC_GATEWAY_CALL_TIMEOUT": "300",
+  "ACADEMIC_SETUP_PROMPT": "0"
+}
+```
+
+## Optional `vendor/` offline fallback
+
+A source checkout may include a `vendor/` directory that provides offline fallback when `mcp` / `pydantic` are missing. It is **not part of the wheel and not a runtime prerequisite**; if dependencies are installed via pip, you do not need it at all.
+
+<a id="en-limits"></a>
+## Known limits
+
+- **Platform verification**: Windows is the tested platform. macOS / Linux are **not tested on real hardware**; cross-platform support comes from pip wheel tag matching only.
+- **Recall trade-off**: routing focuses on 2–3 preferred backends by default for latency and context efficiency. Systematic reviews or exhaustive recall tasks need explicitly broader retrieval beyond default plans.
+- **Anonymous and partially-anonymous limits**: without a key, only `tavily_search` and `tavily_extract` work on Tavily (other tools return `unconfigured`). Keyless anonymous calls may hit upstream per-IP rate limits (e.g., Semantic Scholar, Tavily shared egress IPs).
+- **Guard scope**: the route guard disciplines agent retrieval behavior; it **does not defend against malicious bypass**.
+- **Multi-process architecture**: one child process per backend by design, not merged into a single process (trading footprint for fault isolation).
+
+<a id="en-license"></a>
+## License
+
+Apache-2.0. See [LICENSE](https://github.com/bonesyear/Academic-Research-MCP/blob/main/LICENSE) and [NOTICE](https://github.com/bonesyear/Academic-Research-MCP/blob/main/NOTICE). The backend adapters in `servers/` are **behavioral ports** (rewritten request/response behavior) of several upstream MCP servers, with no upstream source redistributed; upstream names and licenses are listed in NOTICE.
