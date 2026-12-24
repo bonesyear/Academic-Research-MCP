@@ -29,6 +29,15 @@
 - **核对一个论断**：拿到 PMID / PMCID 后用 `pubmed_fetch_fulltext` 读取 PMC 开放全文，用 `sections` / `max_sections` 定向读取指定章节，核对原文实验数字与摘要是否一致。
 - **查开放获取与配套材料**：通过 Unpaywall / OpenAIRE 查合法开放获取位置与状态，通过 Europe PMC 查全文与预印本信息，通过 DataCite 发现相关数据集，用 Crossref / OpenCitations 补齐 DOI 与引文关系。
 
+**系统架构图**：[可交互架构图（HTML）](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.html)（下载后用浏览器打开，可缩放、搜索与追踪关系） · [Archify 规格 JSON](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.json)
+
+<details>
+<summary>展开查看内联架构预览图</summary>
+
+![academic-research 系统架构图](https://raw.githubusercontent.com/bonesyear/Academic-Research-MCP/main/docs/architecture-preview.png)
+
+</details>
+
 <a id="zh-start"></a>
 ## 快速开始
 
@@ -245,6 +254,15 @@ The typical three-step loop:
 - **Survey a direction**: find representative papers across OpenAlex / Semantic Scholar / PubMed / arXiv, trace citing and cited works, and separate preprints from peer-reviewed versions.
 - **Verify a claim**: given a PMID / PMCID, use `pubmed_fetch_fulltext` to read PMC open full text and target specific sections with `sections` / `max_sections` to check whether experimental numbers match the abstract.
 - **Find OA and companion materials**: locate legal open-access copies via Unpaywall / OpenAIRE, read full text and preprints via Europe PMC, discover related datasets via DataCite, and complete DOI / citation links via Crossref / OpenCitations.
+
+**Architecture diagram**: [Interactive architecture map (HTML)](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.html) (download and open in a browser for zoom, search, and relationship tracing) · [Archify spec JSON](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.json)
+
+<details>
+<summary>Expand inline architecture preview</summary>
+
+![academic-research architecture](https://raw.githubusercontent.com/bonesyear/Academic-Research-MCP/main/docs/architecture-preview.png)
+
+</details>
 
 <a id="en-start"></a>
 ## Quick start
