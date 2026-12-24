@@ -1,10 +1,10 @@
 # 版本变更记录
 
-已发布版本 `1.0.0`–`1.0.4` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
+已发布版本 `1.0.0`–`1.0.5` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
 
 ## 1.0.5（2026-12-24）
 
-自 `1.0.4` 以来的变更（说明首页来自 PR #2 提交 `7a8233a`，前置首页指引修复来自 `01aab51`，合并提交 `224fdff`）。**当前状态：已合并至 `main` 并升级版本号至 `1.0.5`，尚未打 `v1.0.5` tag、未建 GitHub Release、未上传 PyPI**；打 tag 与 PyPI 发布前的完整发版门禁（L2–L5、wheel/`twine check`、打 tag 提交上的 L1 与 CodeQL 终验）及发布后验证仍需在正式发版时执行并回填本节。Compare（`v1.0.5` tag 创建后生效）：https://github.com/bonesyear/Academic-Research-MCP/compare/v1.0.4...v1.0.5
+自 `1.0.4` 以来的变更（说明首页来自 PR #2 提交 `7a8233a`，前置首页指引修复来自 `01aab51`，合并提交 `224fdff`，版本提交 `7ab74af`）。**当前状态：已打轻量 tag `v1.0.5`（指向版本提交 `7ab74af`）、已发布 GitHub Release `v1.0.5` 并上传 PyPI `1.0.5`**；完整 L1–L5 审计记录、完整发布说明与发布后验证明细见 [GitHub Release v1.0.5](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.0.5)。
 
 ### 行为变化与升级须知
 
@@ -14,14 +14,25 @@
 
 ### 改进
 
-- **配置页前置说明首页**：步骤条（认识网关 → 填写凭据（可选） → 重启生效）、网关简介与参数栏、4 项优势与 1 条查全率取舍说明、内联 SVG 检索主链路（Data plane）与凭据写入/环境注入链路（Config plane）架构图；页面 0 JavaScript、0 外部字体/图片/链接，兼容原 `default-src 'none'; style-src 'unsafe-inline'` CSP。匿名可用源数（当前 10/13）由凭据源类型与必填规则动态计算，首页不回显任何已存凭据值；`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、`X-Frame-Options: DENY` 与回环绑定保持不变。部分数字文案（如 13 源、11 学术 + 2 网页、58 工具、默认端口 `8765`）为当前事实的静态展示，未来增减源/工具或改端口时需同步维护。
+- **配置页前置说明首页**：步骤条（认识这个网关 → 填写凭据（可选） → 重启连接器生效）、网关简介与参数栏、4 项优势与 1 条查全率取舍说明、内联 SVG 检索主链路（Data plane）与凭据写入/环境注入链路（Config plane）架构图；页面 0 JavaScript、0 外部字体/图片/链接，兼容原 `default-src 'none'; style-src 'unsafe-inline'` CSP。匿名可用源数（当前 10/13）由凭据源类型与必填规则动态计算，首页不回显任何已存凭据值；`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、`X-Frame-Options: DENY` 与回环绑定保持不变。部分数字文案（如 13 源、11 学术 + 2 网页、58 工具、默认端口 `8765`）为当前事实的静态展示，未来增减源/工具或改端口时需同步维护。
 - **Agent 指引同步**：`skills/academic-research/SKILL.md` 引导用户运行 `setup_command` 时同步说明前置说明首页与 `&step=form` 直达方式，避免用户打开后未见输入框时 Agent 误判。
 
-### 发布验证摘要（版本升级工作树本地实测与 PR head 检查；非完整发版门禁）
+### 发布验证摘要（打 tag 与上传 PyPI 前在版本提交 `7ab74af` 上完成）
 
-- **L1**：Python 3.12.13、隔离临时 `HOME`/`USERPROFILE`、拦截非回环 socket 下，vendored `mcp 1.28.0` 与外部 `mcp 1.30.0` 两种模式均 **652/652** 通过（含 `IntroPage` 4 条用例与 `&step=form` 提示断言）。
-- **凭据扫描与 CodeQL**：`tools/build_release.py` 的 `scan_text` 覆盖 80 个受控文件，`tests/` 外 0 真实凭据命中（既有公开 wheel sha256 摘要被 `long hex secret` 规则标记 1 处，非凭据）；PR head `01aab51` 的 CodeQL `Analyze (python)` 与 `CodeQL` 均为 `completed/success`。1.0.5 版本提交推送后的 CodeQL 结果以 GitHub 检查记录为准。
-- **未执行项与平台边界**：本轮未重跑 L2 真实上游检索（未改动检索工具行为）、未做 L3 独立环境完整演练与 L4 宿主采纳门禁、未构建 wheel 与运行 `twine check`；仅 Windows x64 本机测试。当前 PyPI 最新版仍为 `1.0.4`，本机正在运行的 `academic-research` 连接器仍为 `venv-1.0.4`（未随本次合并自动升级）。
+- **L1 / L5 / CodeQL**：L1 在干净 `git archive`（无 `vendor/`、外部 `mcp 1.30.0`）与同 archive 加 `vendor/`（vendored `mcp 1.28.0`）两种模式下均 **652/652** 通过（0 失败/0 错误/0 跳过，Python 3.12.13、非回环 socket 拦截、隔离 HOME/USERPROFILE，含说明首页与 `&step=form` 断言）。发布 wheel 32 项（0 `vendor/`、不含 `CHANGELOG.md`）、`twine check`（`twine 7.0.0`）通过，25/25 个非 dist-info 文件 LF 归一化后与 `git show 7ab74af:<path>` 完全一致（未声称原始 CRLF 字节相等）。80 个受控文件 `scan_text` 仅 56 处 `tests/` 合成样例及 `CHANGELOG.md:50` 既有公开 1.0.4 wheel sha256（`long hex secret` 规则，非凭据）命中。版本提交 `7ab74af` 的 CodeQL `Analyze (python)` 与 `update-pip-graph` 均 `completed/success`。
+- **L2 真实上游（证据层级：检索/元数据/引用列表，另实测 `pubmed_fetch_fulltext`（2 篇真实 PMC OA 文章，`compact_authors` 默认 `list` / `True` 时 `str`）与 `europepmc_get_fulltext`（1 篇真实 PMC OA 文章，`isError=false`，全文按请求截断至 6000 字符）全文；`core_get_output` 全文探针用真实 `core_search` id 调用在 `186.67s` 后返回上游 `error` 字段未成功，故 CORE 证据仅限检索/元数据）**：有 key 组首轮 **12/13** 返回真实数据，披露性重测一次后 **13/13**（arXiv 首轮 `67.11s` 上游 `429`、重测 `65.61s` 成功；OpenAIRE `authentication="token"`；有 key Tavily `0.91s` 成功）；**「零凭据匿名测试组（故意不带 key）」** 首轮与重测均 **8/10**，失败的两个源为 Semantic Scholar（匿名 429，`39.84s` / `42.5s`）与 Tavily（匿名共享出口 IP 免 key 限流 `too many keyless`，`0.80s` / `2.84s`），而**同一后端的有 key Semantic Scholar 首轮成功（`19.61s`）且同一后端的有 key Tavily 首轮成功（`0.91s`）**（匿名 OpenAIRE `authentication="anonymous"`，匿名 PubMed 返回 10 PMID + 5 摘要）。CORE、Unpaywall、Serper 无凭据 `unconfigured` 信封 3/3 规范且 `message` 均含 `&step=form` 并提及说明首页；匿名 HOME 未创建 `credentials.json`；默认省略 `summary_count` 返回 10 PMID + 5 摘要、显式 `0` 返回 10 PMID + 0 摘要。0 凭据/邮箱/stderr 泄漏，真实凭据库与 OpenAIRE 缓存哈希未变。
+- **L3 严格演练（Windows 本机隔离环境模拟，非物理第二台机器）**：零配置 Part A 通过；随机非 `8765` 端口（`15364`）下裸 GET 说明首页（内联 SVG、精确步骤文案、0 `<form>`、安全响应头齐全、无凭据回显）与 `&step=form` 表单（含返回首页链接）双向可达，GET 不消耗 token、错 token `403`、未知 `step` 回首页；POST 8 个非 PubMed 字段且留空 `NCBI_API_KEY` 后返回 `200`、进程退出 `rc=0`、旧链接连接被拒（`URLError:ConnectionRefusedError`）、隔离库字段一致且 `NCBI_API_KEY` 为空、OpenAIRE 缓存保存后失效（Fix 1）；`maybe_prompt` 4 例全过（仅缺 PubMed key 不弹窗 `popen_calls=0` 且不写当日标记、缺 `CORE_API_KEY` 两次同日调用共弹 1 次、`ACADEMIC_SETUP_PROMPT=0` 与 `.setup_prompt_disabled` 均关闭弹窗）；新网关 5 个实时调用首轮全成功；损坏 OpenAIRE 缓存经 store 中 refresh token 回退自愈（Fix 2，`authentication="token"`、`1.64s` 成功，但该次未重写缓存文件 `cache_rewritten_valid_json=false`）；0 泄漏，真实凭据库与缓存哈希未变。
+- **L4 宿主采纳（Qoder Desktop 真实宿主、临时候选连接器 + 候选 venv 运行 `1.0.5` wheel，`ACADEMIC_ROUTE_ENFORCE=1`，打 tag 前完成，未做云端安全扫描）**：提示词只点名候选连接器（无工具名/`academic_route`/`plan_id` 提示）、不追问重发（每会话恰 1 条非 system 用户消息、assistant `completed`）下 **2/2** 个新会话 `ADOPTED`：S1 调 3 次后端（2 个后端，`max_calls=3` 用满后明确声明不再单独查 CrossRef）返回 40 条真实记录并选出 5 篇真实文献；S2 在 PubMed 单后端调 4 次（`max_calls=5` 内，含全文调用）返回 UKPDS 34（PMID `9742977`）及 2 篇真实 PMC OA 全文与对应指标。候选侧登记 2 个 plan 且预算限制生效；测后临时连接器已删除、进程已断开、连接器总数恢复为 14，原 `academic-research` 连接器配置与 `sourceRevision` 逐字节恢复原值。
+- **平台与硬件边界**：仅在 Windows x64 实测；macOS 与 Linux 未在真实硬件测试（wheel 为跨平台 `py3-none-any`）。L3 为本机隔离配置模拟，非独立物理第二台机器。L4 两例会话内各有一次本地 Bash 辅助脚本非致命编码/字段解析报错，随后均在同会话后续步骤完成核验（详见 Release 完整记录）。
+
+### 发布后验证（PyPI）
+
+- `academic-research==1.0.5` 于 `2026-12-24T06:09:03.258411Z`（UTC）由用户通过 twine（`7.0.0`）上传至 PyPI，仅 wheel 单文件（`academic_research-1.0.5-py3-none-any.whl`，`140217` 字节），`Requires-Python >=3.10`，`Apache-2.0`，PyPI 页面 Summary 与 `1.0.4` 一致未变。
+- PyPI 四面（未带版本号 JSON、带版本号 JSON、HTML simple、JSON Simple API，均带 `?cb=` 防缓存参数）及 `pip index versions --no-cache-dir` 在第 2 次轮询（自轮询开始 `36.83s`，距第 1 次结束约 `12.6s`）全部收敛到 `1.0.5`（第 1 次轮询 `24.27s` 时未带版本号 JSON 仍为 `1.0.4`，而 HTML simple 与 `pip index` 已见 `1.0.5`）。PyPI `digests.sha256`（HTML `#sha256=` 与 Simple JSON `hashes.sha256` 亦一致）、GitHub Release 资产 `digest` 与本地规范 wheel 三方 sha256 完全一致：`a9111b908174d46b1ea1034bc43d95154accf32ea5b8ab030e10df55d0680758`（`140217` 字节）。
+- 全新 Python 3.12.13 venv 与全新空 HOME 下非固定 `pip install --no-cache-dir academic-research`（`56.09s`）装到 `1.0.5`（外部 `mcp 1.30.0`）：无 `vendor/`、`config/` 仅 `mcp.servers.template.json`、空 HOME 网关未创建 `credentials.json`；网关 `serverInfo.version=1.0.5`、58 个公开工具、`tool_count=56`、13/13 后端进程 `status="ready"`（空凭据库下 `credential_state` 另计为 5 `degraded` / 4 `ready` / 4 `unconfigured`），`academic_route` 返回 `plan_id`；默认省略 `summary_count` 实调 PubMed 首轮 `1.86s` 返回 10 个 PMID 与 5 条摘要（匿名 NCBI，`isError=false`）。
+- 在 PyPI 安装出的 `servers/academic_setup.py` 上以隔离 HOME + 合成凭据 + 随机非 `8765` 端口实测：裸 GET `200` 说明首页（SVG、精确步骤标签、0 `<form>`、CSP `default-src 'none'` 等安全头齐全）、`&step=form` `200` 表单与返回链接、错 token `403`、重复 GET `200`（不消耗 token）、POST 8 个非 PubMed 字段（含新 OpenAIRE token）且 `NCBI_API_KEY` 留空返回 `200` 并 `rc=0` 退出、Fix 1 OpenAIRE 缓存失效、字段落盘一致且 `NCBI_API_KEY` 仍为空、关闭后旧链接 `URLError:ConnectionRefusedError`、GET/POST 0 合成凭据或邮箱回显；网关 stderr 0 真实密钥泄漏，真实凭据库与 OpenAIRE 缓存 sha256 哈希未变。回填本节与 Release 后复核：Release 资产仍 1 个且 `digest`/`size` 不变，轻量 tag `v1.0.5` 仍指向 `7ab74af`，`releases/latest` 仍为 `v1.0.5`。
+
+Compare: https://github.com/bonesyear/Academic-Research-MCP/compare/v1.0.4...v1.0.5
 
 ## 1.0.4（2026-12-23）
 
