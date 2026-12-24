@@ -100,6 +100,52 @@ a{color:var(--accent)}
 """
 
 
+_INTRO_STYLE = """
+.slip{max-width:62rem}
+code{word-break:normal;overflow-wrap:anywhere}
+.steps{display:flex;flex-wrap:wrap;gap:0 22px;margin:0 0 24px;padding:0 0 12px;
+list-style:none;border-bottom:2px solid var(--ink);font-family:var(--mono);font-size:.78rem;color:var(--ink-2)}
+.steps li{display:flex;align-items:center;gap:8px}
+.steps .num{font-weight:700}
+.steps .now{color:var(--ink);font-weight:700}
+.steps .now .num{color:var(--accent)}
+.steps .sep{color:var(--rule)}
+.cta-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;
+margin:0 0 30px;padding:16px 18px;background:var(--card);border:1px solid var(--rule);border-radius:6px}
+.btn{display:inline-block;font-weight:600;font-size:.95rem;padding:10px 22px;color:#fff;
+background:var(--ink);border:1px solid var(--ink);border-radius:4px;text-decoration:none}
+.btn:hover{background:#17395C;border-color:#17395C}
+.cta-note{margin:0;font-size:.82rem;color:var(--ink-2);flex:1 1 18rem}
+.cta-bar--bottom{margin:26px 0 0;background:transparent;border:0;border-top:1px solid var(--rule);
+border-radius:0;padding:22px 0 0}
+.matrix{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--rule);
+border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.cell{background:var(--card);padding:16px 20px}
+.cell__head{display:flex;align-items:baseline;gap:10px;margin-bottom:6px}
+.cell__no{font-family:var(--mono);font-size:.78rem;font-weight:600;color:var(--accent)}
+.cell__title{margin:0;font-size:.98rem;font-weight:600}
+.cell__body{margin:0;font-size:.87rem;color:var(--ink-2)}
+.boundary{margin:10px 2px 0;font-size:.8rem;color:var(--ink-2)}
+.fig{background:var(--card);border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.diagram-scroll{overflow-x:auto;padding:14px 16px 6px}
+.diagram-scroll svg{display:block;width:100%;height:auto;min-width:880px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 22px;padding:10px 18px;border-top:1px solid var(--rule);
+font-family:var(--mono);font-size:.75rem;color:var(--ink-2);background:var(--paper)}
+.legend i{display:inline-block;width:22px;height:0;vertical-align:middle;margin-right:7px;border-top:2px solid var(--accent)}
+.legend i.dash{border-top:2px dashed var(--warn)}
+.flow-notes{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:12px 2px 0;
+font-size:.82rem;color:var(--ink-2)}
+.flow-notes p{margin:0}
+.flow-notes b{display:block;font-family:var(--mono);font-size:.76rem;font-weight:600;color:var(--ink);margin-bottom:2px}
+.foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--rule);font-size:.8rem;color:var(--ink-2)}
+.foot p{margin:0 0 6px}
+@media (max-width:720px){
+.matrix{grid-template-columns:1fr}
+.flow-notes{grid-template-columns:1fr;gap:10px}
+}
+"""
+
+
 class SetupError(RuntimeError):
     """The page cannot be served on the requested port; never fall back to another one."""
 
@@ -195,7 +241,11 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "<h1>403</h1><p>请打开 setup 命令打印的完整链接（URL 里带一次性访问参数）。</p>")))
                 return
             self.server.last_request = time.monotonic()
-            self._send(200, _form_page(self.server.token))
+            step = (params.get("step") or [""])[0]
+            if step == "form":
+                self._send(200, _form_page(self.server.token))
+            else:
+                self._send(200, _intro_page(self.server.token))
         except (TimeoutError, OSError):
             # A stalled or disconnected client never logs the URL and never kills the page.
             self.close_connection = True
@@ -273,13 +323,13 @@ def _sheet(body):
     return '<div class="card card--pad">' + body + "</div>"
 
 
-def _page(body):
+def _page(body, title="academic-research 凭据设置", extra_style=""):
     return (
         "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<meta name=\"referrer\" content=\"no-referrer\">"
-        "<title>academic-research 凭据设置</title>"
-        "<style>" + _STYLE + "</style></head><body>"
+        "<title>" + _esc(title) + "</title>"
+        "<style>" + _STYLE + extra_style + "</style></head><body>"
         '<main class="slip">' + body + "</main></body></html>"
     )
 
@@ -362,6 +412,171 @@ def _prompt_section(token):
             + "=0</code> 关闭自动弹页。</p></div></section>")
 
 
+def _intro_page(token):
+    # Pure HTML + inline SVG by design: the page CSP blocks scripts and external resources,
+    # and the plain GET link keeps the one-time token unburned until a credential POST save.
+    form_href = _esc("/?token=" + token + "&step=form")
+    total_sources = len(creds.SOURCES)
+    anon_sources = sum(
+        1 for name in creds.SOURCES
+        for info in (creds.source_info(name),)
+        if info["kind"] == "none" or not info["required"] or info["anonymous_tools"]
+    )
+    body = f"""
+  <ol class="steps" aria-label="设置步骤">
+    <li class="now"><span class="num">01</span> 认识这个网关</li>
+    <li><span class="sep">──</span> <span class="num">02</span> 填写凭据（可选）</li>
+    <li><span class="sep">──</span> <span class="num">03</span> 重启连接器生效</li>
+  </ol>
+
+  <header>
+    <p class="eyebrow">academic-research · MCP 学术检索网关</p>
+    <h1>把 13 个学术与检索数据源，收进一个会规划的入口</h1>
+    <p class="lede">面向学术问答与文献调研的 MCP 网关：先用<strong>离线规划</strong>确定主/备数据源、调用预算与停止条件，再由 Agent 按需调用真实检索工具——查论文、追引用、核对 DOI、找合法开放全文，而不是对每个库无差别各搜一遍。</p>
+    <p class="tally">后端源 <b>{total_sources}</b>（11 学术 + 2 网页） · 工具 <b>58</b>（56 后端 + 2 网关） · 凭据 <b>零必填即可启动</b> · 运行时 <b>纯 Python</b></p>
+  </header>
+
+  <div class="cta-bar">
+    <a class="btn" href="{form_href}">我已了解，进入凭据设置 →</a>
+    <p class="cta-note">填 key、token 或联系邮箱都可以在这里完成；<strong>也可以全部留空直接进入下一步</strong>——{total_sources} 个源中有 {anon_sources} 个提供匿名工具。</p>
+  </div>
+
+  <section class="block" aria-labelledby="adv-title">
+    <h2 class="block__title" id="adv-title">为什么用它统一检索<span>4 个直接收益 · 1 条已知边界</span></h2>
+    <div class="matrix">
+      <div class="cell">
+        <div class="cell__head"><span class="cell__no">01</span><h3 class="cell__title">少打无效调用，省上下文</h3></div>
+        <p class="cell__body">先离线生成计划（<code>academic_route</code> 本身不发上游请求），常态只调用 2～4 次后端工具，而不是把 8～10 个源的上百条重复题录塞进模型上下文。</p>
+      </div>
+      <div class="cell">
+        <div class="cell__head"><span class="cell__no">02</span><h3 class="cell__title">避开慢源拖累，超预算硬止损</h3></div>
+        <p class="cell__body">只查主源与必要的备选源，不被个别慢源（极端可达 200s）拖死整批请求；开启门禁后超 <code>max_backends</code> / <code>max_calls</code> 在上游前拦截。</p>
+      </div>
+      <div class="cell">
+        <div class="cell__head"><span class="cell__no">03</span><h3 class="cell__title">不伪装失败，凭据可自助修复</h3></div>
+        <p class="cell__body">缺凭据时返回带申请入口和配置命令的 <code>unconfigured</code>，绝不伪装成「搜到 0 篇」；新存 key 尚未生效会明确提示 <code>restart_required</code>。</p>
+      </div>
+      <div class="cell">
+        <div class="cell__head"><span class="cell__no">04</span><h3 class="cell__title">少撞限流墙，故障不传染</h3></div>
+        <p class="cell__body">按需调用减少匿名 429 与共享 IP 限流，也保护 Tavily / Serper 的计量额度。{total_sources} 个后端各自独立子进程运行，单一源故障不影响其余源。</p>
+      </div>
+    </div>
+    <p class="boundary"><strong>已知取舍：</strong>默认计划聚焦 2～3 个优选源（按意图有硬上限），用部分极限查全率换取速度与干净上下文；日常检索足够，系统性综述式穷举需另行显式扩大范围。</p>
+  </section>
+
+  <section class="block" aria-labelledby="arch-title">
+    <h2 class="block__title" id="arch-title">它是怎么工作的<span>简化链路图 · 一页看懂数据与凭据流向</span></h2>
+    <figure class="fig" style="margin:0">
+      <div class="diagram-scroll">
+        <svg viewBox="0 0 1080 384" role="img" aria-labelledby="svg-title svg-desc" xmlns="http://www.w3.org/2000/svg">
+          <title id="svg-title">academic-research 简化架构图</title>
+          <desc id="svg-desc">检索主链路从 MCP 宿主经 AcademicGateway 网关（含离线规划与可选门禁）到 13 个后端子进程（内嵌统一 HTTP 层），再经 HTTPS 访问外部上游。下方凭据链路从本地配置页写入 credentials.json，重启后注入子进程。</desc>
+          <defs>
+            <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 9 5 L 0 9 z" fill="#1B6CA8"/>
+            </marker>
+            <marker id="arr-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 9 5 L 0 9 z" fill="#4A657C"/>
+            </marker>
+            <marker id="arr-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 9 5 L 0 9 z" fill="#8A6100"/>
+            </marker>
+          </defs>
+
+          <text x="24" y="20" font-family="ui-monospace, Consolas, monospace" font-size="11" letter-spacing="0.8" fill="#4A657C">DATA PLANE · 检索主链路</text>
+
+          <rect x="24" y="86" width="176" height="104" rx="5" fill="#F1F5F8" stroke="#C9D8E4" stroke-width="1.5"/>
+          <text x="112" y="122" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="15" font-weight="600" fill="#0F2740">MCP 宿主 / Agent</text>
+          <text x="112" y="146" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="12" fill="#4A657C">Kimi · Claude · Cursor</text>
+          <text x="112" y="168" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="12" fill="#4A657C">提出自然语言问题</text>
+
+          <line x1="200" y1="138" x2="258" y2="138" stroke="#1B6CA8" stroke-width="2" marker-end="url(#arr-blue)"/>
+          <text x="230" y="128" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#1B6CA8">stdio</text>
+
+          <rect x="266" y="34" width="296" height="212" rx="6" fill="#F7FAFC" stroke="#C9D8E4" stroke-width="1.5" stroke-dasharray="5 4"/>
+          <text x="282" y="56" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#4A657C">网关主进程 · 工具聚合与规划门禁</text>
+
+          <rect x="284" y="68" width="260" height="50" rx="4" fill="#FFFFFF" stroke="#1B6CA8" stroke-width="1.2"/>
+          <text x="298" y="89" font-family="ui-monospace, Consolas, monospace" font-size="13" font-weight="600" fill="#0F2740">academic_route 离线规划</text>
+          <text x="298" y="108" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#4A657C">意图 · 主/备源 · 预算与停止条件（零上游请求）</text>
+
+          <line x1="414" y1="118" x2="414" y2="134" stroke="#4A657C" stroke-width="1.5" marker-end="url(#arr-ink)"/>
+          <text x="424" y="130" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#4A657C">plan_id</text>
+
+          <rect x="284" y="138" width="260" height="94" rx="4" fill="#FFFFFF" stroke="#0F2740" stroke-width="1.8"/>
+          <text x="298" y="164" font-family="ui-monospace, Consolas, monospace" font-size="14.5" font-weight="700" fill="#0F2740">AcademicGateway</text>
+          <text x="298" y="186" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="12" fill="#4A657C">58 工具聚合 · 工具名前缀 · 会话复用</text>
+          <text x="298" y="209" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#4A657C">route_decision 门禁（<tspan font-family="ui-monospace, Consolas, monospace" fill="#1B6CA8">ENFORCE=1</tspan> 时启用）</text>
+
+          <line x1="562" y1="138" x2="622" y2="138" stroke="#1B6CA8" stroke-width="2" marker-end="url(#arr-blue)"/>
+          <text x="592" y="128" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#1B6CA8">stdio</text>
+          <text x="592" y="160" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#4A657C">每次 1 个源</text>
+
+          <rect x="630" y="34" width="236" height="212" rx="6" fill="#F7FAFC" stroke="#C9D8E4" stroke-width="1.5" stroke-dasharray="5 4"/>
+          <text x="646" y="56" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#4A657C">13 个独立后端子进程 · 56 工具</text>
+
+          <rect x="646" y="68" width="204" height="50" rx="4" fill="#FFFFFF" stroke="#C9D8E4" stroke-width="1.3"/>
+          <text x="660" y="89" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#0F2740">11 个学术库适配器</text>
+          <text x="660" y="108" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#4A657C">OpenAlex · S2 · PubMed · arXiv…</text>
+
+          <rect x="646" y="126" width="204" height="42" rx="4" fill="#FFFFFF" stroke="#C9D8E4" stroke-width="1.3"/>
+          <text x="660" y="152" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#0F2740">2 个网页搜索源：Tavily · Serper</text>
+
+          <line x1="748" y1="168" x2="748" y2="180" stroke="#4A657C" stroke-width="1.5"/>
+          <rect x="646" y="182" width="204" height="50" rx="4" fill="#EAF2F9" stroke="#1B6CA8" stroke-width="1.2"/>
+          <text x="660" y="203" font-family="ui-monospace, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F2740">academic_http.py 共享层</text>
+          <text x="660" y="222" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11" fill="#4A657C">内嵌各子进程：重试 · 限速 · 脱敏</text>
+
+          <line x1="866" y1="138" x2="922" y2="138" stroke="#1B6CA8" stroke-width="2" marker-end="url(#arr-blue)"/>
+          <text x="894" y="128" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#1B6CA8">HTTPS</text>
+
+          <rect x="930" y="86" width="130" height="104" rx="5" fill="#F1F5F8" stroke="#C9D8E4" stroke-width="1.5"/>
+          <text x="995" y="120" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="14" font-weight="600" fill="#0F2740">外部上游 API</text>
+          <text x="995" y="145" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#4A657C">学术接口 · 全文源</text>
+          <text x="995" y="166" text-anchor="middle" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#4A657C">网页搜索接口</text>
+
+          <text x="24" y="290" font-family="ui-monospace, Consolas, monospace" font-size="11" letter-spacing="0.8" fill="#8A6100">CONFIG PLANE · 凭据链路（下一步进入）</text>
+
+          <rect x="266" y="304" width="236" height="58" rx="5" fill="#FFFFFF" stroke="#8A6100" stroke-width="1.2"/>
+          <text x="280" y="328" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" fill="#0F2740">本地配置页 academic_setup.py</text>
+          <text x="280" y="348" font-family="ui-monospace, Consolas, monospace" font-size="11" fill="#4A657C">127.0.0.1:8765 · 一次性 token</text>
+
+          <line x1="502" y1="333" x2="554" y2="333" stroke="#8A6100" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-warn)"/>
+
+          <rect x="562" y="304" width="226" height="58" rx="5" fill="#FFFFFF" stroke="#8A6100" stroke-width="1.2"/>
+          <text x="576" y="328" font-family="ui-monospace, Consolas, monospace" font-size="12.5" font-weight="600" fill="#0F2740">credentials.json</text>
+          <text x="576" y="348" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#4A657C">~/.academic-research/（0600）</text>
+
+          <path d="M 788 333 H 840 V 254" fill="none" stroke="#8A6100" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-warn)"/>
+          <text x="834" y="284" text-anchor="end" font-family="system-ui, 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#8A6100">重启连接器后作为环境变量注入子进程</text>
+        </svg>
+      </div>
+      <figcaption class="legend">
+        <span><i></i>检索调用流（stdio MCP / HTTPS）</span>
+        <span><i class="dash"></i>凭据写入与环境注入（需重启连接器）</span>
+        <span>横向窄屏可左右滑动看图</span>
+      </figcaption>
+    </figure>
+    <div class="flow-notes">
+      <p><b>① 先计划，不盲搜</b>计划只是检索策略，本身不是证据；结论必须来自后端真实返回。</p>
+      <p><b>② 一次调用只打一个源</b>跨源交叉核对由 Agent 按主/备计划分次执行，网关不做全源并发合并。</p>
+      <p><b>③ 凭据与程序目录分离</b>本说明页不读取也不提交任何 key；保存凭据后需重启 MCP 连接器。</p>
+    </div>
+  </section>
+
+  <div class="cta-bar cta-bar--bottom">
+    <a class="btn" href="{form_href}">进入下一步：填写凭据 →</a>
+    <p class="cta-note">进入后按需填写 API key / token 和联系邮箱；也可以直接保存（留空不覆盖已存值），并设置是否保留每日自动提醒。</p>
+  </div>
+
+  <footer class="foot">
+    <p>安全边界：本页仅在本机回环地址 <code>127.0.0.1</code> 提供，链接带一次性访问参数，不写入日志，浏览器与外部链接之间不带 Referer。</p>
+    <p>若只想临时关闭提醒而不填任何凭据，进入下一步页面顶部也可设置「不再自动弹出」。</p>
+  </footer>
+"""
+    return _page(body, title="academic-research 使用说明", extra_style=_INTRO_STYLE)
+
+
 def _form_page(token, notice=""):
     states = creds.availability({name: name for name in creds.SOURCES})
     groups = {"must": [], "opt": [], "free": [], "pubmed": []}
@@ -396,7 +611,8 @@ def _form_page(token, notice=""):
         "与安装目录分离。留空的字段保持原值不变。保存后<strong>重启 MCP 连接器</strong>才生效。</p>"
         '<p class="tally">已配置 <b>' + f"{ready}/{len(counted)}" + "</b> · 必需 <b>"
         + f"{must_ready}/{len(must)}" + "</b> · 可选 <b>" + f"{opt_ready}/{len(opt)}"
-        + "</b></p></header>"
+        + '</b></p><p class="note" style="margin-top:10px"><a href="/?token='
+        + _esc(token) + '">← 返回网关介绍与架构说明</a></p></header>'
         + ('<p class="tally">' + _esc(notice) + "</p>" if notice else "")
         + _prompt_section(token)
         + '<form method="post" action="/">'

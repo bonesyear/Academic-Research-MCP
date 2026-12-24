@@ -63,6 +63,9 @@ class PageCase(unittest.TestCase):
     def form(self, **fields):
         return urllib.parse.urlencode(fields)
 
+    def form_url(self):
+        return f"/?token={TOKEN}&step=form"
+
 
 class BindAndToken(PageCase):
     def test_binds_loopback_only(self):
@@ -98,7 +101,7 @@ class BindAndToken(PageCase):
 class NoEcho(PageCase):
     def test_form_page_never_shows_a_stored_value(self):
         creds.save({"CORE_API_KEY": "stored-secret"})
-        status, page = self.request("GET", f"/?token={TOKEN}")
+        status, page = self.request("GET", self.form_url())
         self.assertEqual(status, 200)
         self.assertNotIn("stored-secret", page)
         self.assertIn("已配置", page)
@@ -215,7 +218,7 @@ class OpenAIRECacheInvalidation(PageCase):
 
 class PageContent(PageCase):
     def test_page_lists_every_source_with_kind_and_apply_entry(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         for name in creds.SOURCES:
             info = creds.source_info(name)
             self.assertIn(info["label"], page)
@@ -225,25 +228,25 @@ class PageContent(PageCase):
         self.assertIn("需要 contact email", page)
 
     def test_page_discloses_every_email_recipient(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         for host in creds.EMAIL_UA_HOSTS:
             self.assertIn(host, page)
         for host in creds.EMAIL_PARAM_HOSTS:
             self.assertIn(host, page)
 
     def test_page_states_the_email_benefit_and_the_restart_requirement(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         self.assertIn("Unpaywall", page)
         self.assertIn("polite pool", page)
         self.assertIn("NCBI API key", page)
         self.assertIn("重启 MCP 连接器", page)
 
     def test_page_offers_the_non_browser_path(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         self.assertIn(str(creds.STORE_PATH), page)
 
     def test_pubmed_key_sits_last_outside_opt_group_with_optional_note(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         self.assertEqual(page.count('name="NCBI_API_KEY"'), 1)
         opt_block = page.split("可选凭据<span>", 1)[1].split("无需凭据<span>", 1)[0]
         self.assertNotIn("NCBI_API_KEY", opt_block)
@@ -262,7 +265,7 @@ class PageContent(PageCase):
 
     def test_pubmed_row_shows_configured_without_echo_when_key_saved(self):
         creds.save({"NCBI_API_KEY": "stored-pubmed-secret"})
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         self.assertNotIn("stored-pubmed-secret", page)
         idx_input = page.index('name="NCBI_API_KEY"')
         pubmed_row = page[page.rindex('<div class="row ', 0, idx_input):idx_input]
@@ -280,7 +283,7 @@ class PageContent(PageCase):
         self.assertFalse((creds.STORE_DIR / ".setup_prompted").exists())
 
     def test_page_copy_distinguishes_page_link_from_saved_keys(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         self.assertIn("本次页面链接失效；刚保存的 API key 和 token 不受影响", page)
         self.assertNotIn("token 立即失效", page)
         self.assertIn("本次页面链接已失效；刚保存的凭据不受影响", setup._done_page())
@@ -295,7 +298,7 @@ class PageContent(PageCase):
 
 class PromptSwitch(PageCase):
     def test_page_offers_the_switch(self):
-        _, page = self.request("GET", f"/?token={TOKEN}")
+        _, page = self.request("GET", self.form_url())
         self.assertIn("不再自动弹出", page)
         self.assertIn('name="action"', page)
 
@@ -332,7 +335,7 @@ class PromptSwitch(PageCase):
 
     def test_env_var_off_is_shown_honestly_and_never_cleared_by_the_page(self):
         with mock.patch.dict("os.environ", {setup.PROMPT_ENV: "0"}, clear=False):
-            _, page = self.request("GET", f"/?token={TOKEN}")
+            _, page = self.request("GET", self.form_url())
             self.assertIn("正在强制关闭", page)
             self.assertNotIn(">不再自动弹出<", page)
             status, _ = self.request(
@@ -412,6 +415,61 @@ class Hardening(PageCase):
             with self.subTest(port=bad):
                 with self.assertRaises(setup.SetupError):
                     setup.SetupServer(bad)
+
+
+class IntroPage(PageCase):
+    def test_bare_url_serves_intro_then_form_step_serves_form(self):
+        status, intro = self.request("GET", f"/?token={TOKEN}")
+        self.assertEqual(status, 200)
+        self.assertIn("使用说明", intro)
+        self.assertIn("认识这个网关", intro)
+        self.assertIn("为什么用它统一检索", intro)
+        self.assertIn("<svg", intro)
+        self.assertIn("13 个源中有 10 个提供匿名工具", intro)
+        self.assertNotIn("<form", intro)
+        self.assertNotIn("<script", intro)
+
+        status, form = self.request("GET", self.form_url())
+        self.assertEqual(status, 200)
+        self.assertIn("保存并关闭", form)
+        self.assertIn('name="CORE_API_KEY"', form)
+        self.assertNotIn("<form", intro)
+
+    def test_cta_links_carry_token_both_ways_without_burning_it(self):
+        _, intro = self.request("GET", f"/?token={TOKEN}")
+        self.assertEqual(intro.count('href="/?token=' + TOKEN + '&amp;step=form"'), 2)
+        self.assertEqual(self.server.token, TOKEN)
+
+        _, form = self.request("GET", self.form_url())
+        self.assertIn('href="/?token=' + TOKEN + '">← 返回网关介绍', form)
+        status, back = self.request("GET", f"/?token={TOKEN}")
+        self.assertEqual(status, 200)
+        self.assertIn("认识这个网关", back)
+        self.assertEqual(creds.load(), {})
+        self.assertEqual(self.server.token, TOKEN)
+
+    def test_intro_never_echoes_stored_secret_and_requires_token(self):
+        creds.save({"CORE_API_KEY": "stored-secret"})
+        status, intro = self.request("GET", f"/?token={TOKEN}")
+        self.assertEqual(status, 200)
+        self.assertNotIn("stored-secret", intro)
+        self.assertEqual(self.request("GET", f"/?token=wrong&step=form")[0], 403)
+        self.assertEqual(self.request("GET", f"/?token={TOKEN}&step=unknown")[0], 200)
+
+    def test_intro_carries_csp_headers_and_no_external_resources(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", f"/?token={TOKEN}")
+            response = conn.getresponse()
+            page = response.read().decode("utf-8")
+            self.assertEqual(response.status, 200)
+            self.assertIn("default-src 'none'", response.getheader("Content-Security-Policy") or "")
+            self.assertEqual(response.getheader("X-Frame-Options"), "DENY")
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertNotIn('src="http', page)
+            self.assertNotIn('href="http', page)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

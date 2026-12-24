@@ -80,6 +80,8 @@ MCP 客户端配置示例（把 `command` 指向 `academic-research`，`args` �
 
 任一「未配置」工具的返回体里都带 `apply_url` 与 `setup_command`，直接复制 `setup_command` 执行即可，它指向安装目录内的 `servers/academic_setup.py`：
 
+打开链接后先显示一页网关简介、优势与简化架构说明（不填也不读取任何 key），点击「我已了解，进入凭据设置」再进入凭据表单；在 URL 后加 `&step=form` 可直达表单页。
+
 ```bash
 python <安装目录>/academic_research/servers/academic_setup.py
 ```
