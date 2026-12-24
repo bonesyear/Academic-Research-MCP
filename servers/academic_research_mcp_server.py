@@ -563,8 +563,10 @@ def _credential_result(tool, backend, status, missing, backend_status) -> types.
     else:
         message = (
             f"{backend} has no credential configured (missing {', '.join(missing)}). Apply at "
-            f"{info['apply_url']}, then run setup_command or edit credentials_path. This is a "
-            "configuration state, not an upstream failure and not an empty result; do not retry it."
+            f"{info['apply_url']}, then run setup_command (the link opens a usage intro page "
+            "first; click the button to enter the credential form, or append &step=form to the "
+            "URL to go straight there) or edit credentials_path. This is a configuration state, "
+            "not an upstream failure and not an empty result; do not retry it."
         )
     payload = {
         "source": "academic_credentials",
