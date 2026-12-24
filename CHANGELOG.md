@@ -2,6 +2,27 @@
 
 已发布版本 `1.0.0`–`1.0.4` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
 
+## 1.0.5（2026-12-24）
+
+自 `1.0.4` 以来的变更（说明首页来自 PR #2 提交 `7a8233a`，前置首页指引修复来自 `01aab51`，合并提交 `224fdff`）。**当前状态：已合并至 `main` 并升级版本号至 `1.0.5`，尚未打 `v1.0.5` tag、未建 GitHub Release、未上传 PyPI**；打 tag 与 PyPI 发布前的完整发版门禁（L2–L5、wheel/`twine check`、打 tag 提交上的 L1 与 CodeQL 终验）及发布后验证仍需在正式发版时执行并回填本节。Compare（`v1.0.5` tag 创建后生效）：https://github.com/bonesyear/Academic-Research-MCP/compare/v1.0.4...v1.0.5
+
+### 行为变化与升级须知
+
+- **本地凭据配置页默认先显示「使用说明首页」**：`GET /?token=...`（含每日自动弹窗链接与 `setup_command` 打印的链接）不再直接打开凭据表单，而是先展示网关简介、优势与简化架构图；点击「我已了解，进入凭据设置」或在 URL 后加 `&step=form` 进入凭据表单。表单页新增「← 返回网关介绍与架构说明」链接，可双向往返。浏览首页或表单页（GET）均**不会消耗一次性 token**，token 仍仅在 POST 保存成功后清空并关闭服务。表单字段与保存语义（含留空不覆盖已存值）不变；每日自动弹窗频率、PubMed 的 `NCBI_API_KEY` 留空豁免、「不再自动弹出」开关与 `ACADEMIC_SETUP_PROMPT=0` 环境变量均保持不变。需要绕过首页直达表单的自动化脚本或用户可把 URL 改为带 `&step=form`。
+- **`unconfigured` 返回的 `message` 文案更新**：由原先的 `then run setup_command or edit credentials_path` 改为说明 `setup_command` 链接会先打开说明首页、点击按钮或加 `&step=form` 进入表单。`payload` 的 JSON 字段与 `setup_command` 值本身不变；若有外部代码对 `message` 做整串精确匹配需同步调整（本仓库测试仅断言子串并新增 `&step=form` 断言）。
+- **版本号升至 `1.0.5`**：`pyproject.toml`、`kimi.plugin.json` 与网关 `create_server` 的 `version`（MCP `serverInfo.version`）同步更新；`pyproject.toml` 的 `description` 维持 1.0.4 文案未改。
+
+### 改进
+
+- **配置页前置说明首页**：步骤条（认识网关 → 填写凭据（可选） → 重启生效）、网关简介与参数栏、4 项优势与 1 条查全率取舍说明、内联 SVG 检索主链路（Data plane）与凭据写入/环境注入链路（Config plane）架构图；页面 0 JavaScript、0 外部字体/图片/链接，兼容原 `default-src 'none'; style-src 'unsafe-inline'` CSP。匿名可用源数（当前 10/13）由凭据源类型与必填规则动态计算，首页不回显任何已存凭据值；`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、`X-Frame-Options: DENY` 与回环绑定保持不变。部分数字文案（如 13 源、11 学术 + 2 网页、58 工具、默认端口 `8765`）为当前事实的静态展示，未来增减源/工具或改端口时需同步维护。
+- **Agent 指引同步**：`skills/academic-research/SKILL.md` 引导用户运行 `setup_command` 时同步说明前置说明首页与 `&step=form` 直达方式，避免用户打开后未见输入框时 Agent 误判。
+
+### 发布验证摘要（版本升级工作树本地实测与 PR head 检查；非完整发版门禁）
+
+- **L1**：Python 3.12.13、隔离临时 `HOME`/`USERPROFILE`、拦截非回环 socket 下，vendored `mcp 1.28.0` 与外部 `mcp 1.30.0` 两种模式均 **652/652** 通过（含 `IntroPage` 4 条用例与 `&step=form` 提示断言）。
+- **凭据扫描与 CodeQL**：`tools/build_release.py` 的 `scan_text` 覆盖 80 个受控文件，`tests/` 外 0 真实凭据命中（既有公开 wheel sha256 摘要被 `long hex secret` 规则标记 1 处，非凭据）；PR head `01aab51` 的 CodeQL `Analyze (python)` 与 `CodeQL` 均为 `completed/success`。1.0.5 版本提交推送后的 CodeQL 结果以 GitHub 检查记录为准。
+- **未执行项与平台边界**：本轮未重跑 L2 真实上游检索（未改动检索工具行为）、未做 L3 独立环境完整演练与 L4 宿主采纳门禁、未构建 wheel 与运行 `twine check`；仅 Windows x64 本机测试。当前 PyPI 最新版仍为 `1.0.4`，本机正在运行的 `academic-research` 连接器仍为 `venv-1.0.4`（未随本次合并自动升级）。
+
 ## 1.0.4（2026-12-23）
 
 自 `1.0.3` 以来的变更（代码与文档改动见提交 `528a664`、`7d1eb15` 及版本提交 `3dfbdb8`）。完整 L1–L5 审计记录与发布后验证记录见 [GitHub Release v1.0.4](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.0.4)。
