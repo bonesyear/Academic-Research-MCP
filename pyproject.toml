@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "academic-research"
-version = "1.0.5"
+version = "1.0.5.post1"
 description = "MCP gateway for evidence-grounded academic research: budget-guarded routing across 11 scholarly APIs and 2 web sources, citation tracking and open-access full text. Zero API keys needed."
-readme = "README.md"
+readme = { file = "README_PYPI.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

@@ -2,6 +2,20 @@
 
 已发布版本 `1.0.0`–`1.0.5` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
 
+## 1.0.5.post1（2026-12-24）
+
+纯文档对齐的 post 版本（PEP 440 post-release）。**当前状态：已合并至 `main` 并升级版本号至 `1.0.5.post1`，尚未打 tag、未建 GitHub Release、未上传 PyPI**；本段状态会在发版流程推进后更新，完整发布说明与验证记录以对应 GitHub Release 为准。
+
+### 行为变化与升级须知
+
+- **运行时功能代码零变化**：网关路由、预算门禁、凭据逻辑、工具数量（56 个后端 handler / 58 个公开工具）与所有后端实现与 `1.0.5` 完全一致，唯一代码差异是 `servers/academic_research_mcp_server.py` 中 MCP `serverInfo.version` 字符串改为 `1.0.5.post1`。已安装 `1.0.5` 的用户升级后功能行为不变。
+- **版本号升至 `1.0.5.post1`**：`pyproject.toml`、`kimi.plugin.json` 与 `create_server` 的 `version` 同步更新（PEP 440 规范化为 `1.0.5.post1`，`pip install -U academic-research` 可从 `1.0.5` 正常升级）。
+- **PyPI 包说明改用 `README_PYPI.md`**：已上传 PyPI 的 `1.0.5` 描述不可原地修改，因此按 PEP 440 以 post 版本发布与 GitHub 仓库同步的 README 内容。
+
+### 改进
+
+- **新增仓库根目录 `README_PYPI.md` 作为 PyPI 专用说明**：`pyproject.toml` 改为 `readme = { file = "README_PYPI.md", content-type = "text/markdown" }`，GitHub 的 `README.md` 保持原样不动。内容同步 `main`（含 PR #5 架构说明与架构图），并针对 PyPI 的 Warehouse/`readme-renderer` 渲染与 `nh3` 清洗规则适配：目录与顶部/底部跳转链接直接指向渲染后的真实标题 slug（PyPI 会把 `href="#..."` 加上 `user-content-` 前缀而不改 `<a id>` 的 `id`，原写法会断链）；架构图 `<picture>` 改为单张 `<img>`（PyPI 清洗会剥离 `<source>`，明暗色自适应在 PyPI 端统一回退为浅色图）；修正架构图凭据链路图注描述；顶部与英文段首标注 PyPI 专用版本说明。`README_PYPI.md` 位于仓库根目录，不进入 wheel 包内文件，只写入 `.dist-info/METADATA` 正文。
+
 ## 1.0.5（2026-12-24）
 
 自 `1.0.4` 以来的变更（说明首页来自 PR #2 提交 `7a8233a`，前置首页指引修复来自 `01aab51`，合并提交 `224fdff`，版本提交 `7ab74af`）。**当前状态：已打轻量 tag `v1.0.5`（指向版本提交 `7ab74af`）、已发布 GitHub Release `v1.0.5` 并上传 PyPI `1.0.5`**；完整 L1–L5 审计记录、完整发布说明与发布后验证明细见 [GitHub Release v1.0.5](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.0.5)。
