@@ -12,7 +12,7 @@
 
 版本变更记录见 [CHANGELOG.md](https://github.com/bonesyear/Academic-Research-MCP/blob/main/CHANGELOG.md) 与 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)（含每次发版的验证摘要）。
 
-**目录**：[能做什么](#zh-what) · [快速开始](#zh-start) · [配置凭据](#zh-credentials) · [各源与申请入口](#zh-sources) · [路由门禁](#zh-routing) · [环境变量](#zh-env) · [已知边界](#zh-limits) · [许可证](#zh-license)
+**目录**：[能做什么](#zh-what) · [系统架构](#zh-arch) · [快速开始](#zh-start) · [配置凭据](#zh-credentials) · [各源与申请入口](#zh-sources) · [路由门禁](#zh-routing) · [环境变量](#zh-env) · [已知边界](#zh-limits) · [许可证](#zh-license)
 
 ---
 
@@ -28,6 +28,18 @@
 - **摸清一个方向**：跨 OpenAlex / Semantic Scholar / PubMed / arXiv 等找代表文献、追被引与相关引用，区分预印本与正式发表版本。
 - **核对一个论断**：拿到 PMID / PMCID 后用 `pubmed_fetch_fulltext` 读取 PMC 开放全文，用 `sections` / `max_sections` 定向读取指定章节，核对原文实验数字与摘要是否一致。
 - **查开放获取与配套材料**：通过 Unpaywall / OpenAIRE 查合法开放获取位置与状态，通过 Europe PMC 查全文与预印本信息，通过 DataCite 发现相关数据集，用 Crossref / OpenCitations 补齐 DOI 与引文关系。
+
+<a id="zh-arch"></a>
+## 系统架构
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bonesyear/Academic-Research-MCP/main/docs/architecture-dark.png">
+  <img src="https://raw.githubusercontent.com/bonesyear/Academic-Research-MCP/main/docs/architecture-light.png" alt="academic-research 系统架构图" width="100%">
+</picture>
+
+主线：MCP 宿主经 stdio 进入 `AcademicGateway`（离线规划 `academic_route` + 可选预算门禁 `route_decision`），分发到 13 个独立后端子进程（内嵌共享 HTTP 传输层 `academic_http.py`），再经 HTTPS 访问外部上游；下方琥珀色虚线为本地配置页写入凭据与重启后注入环境变量的链路。
+
+[交互式架构图（HTML，下载后用浏览器打开，可缩放/搜索/追踪关系）](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.html) · [Archify 源规格 JSON](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.json)
 
 <a id="zh-start"></a>
 ## 快速开始
@@ -231,7 +243,7 @@ Apache-2.0，见 [LICENSE](https://github.com/bonesyear/Academic-Research-MCP/bl
 
 See [CHANGELOG.md](https://github.com/bonesyear/Academic-Research-MCP/blob/main/CHANGELOG.md) and [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases) for release notes and verification summaries.
 
-**Contents**: [What it does](#en-what) · [Quick start](#en-start) · [Credentials](#en-credentials) · [Sources & apply links](#en-sources) · [Route guard](#en-routing) · [Environment variables](#en-env) · [Known limits](#en-limits) · [License](#en-license)
+**Contents**: [What it does](#en-what) · [Architecture](#en-arch) · [Quick start](#en-start) · [Credentials](#en-credentials) · [Sources & apply links](#en-sources) · [Route guard](#en-routing) · [Environment variables](#en-env) · [Known limits](#en-limits) · [License](#en-license)
 
 <a id="en-what"></a>
 ## What it does
@@ -245,6 +257,18 @@ The typical three-step loop:
 - **Survey a direction**: find representative papers across OpenAlex / Semantic Scholar / PubMed / arXiv, trace citing and cited works, and separate preprints from peer-reviewed versions.
 - **Verify a claim**: given a PMID / PMCID, use `pubmed_fetch_fulltext` to read PMC open full text and target specific sections with `sections` / `max_sections` to check whether experimental numbers match the abstract.
 - **Find OA and companion materials**: locate legal open-access copies via Unpaywall / OpenAIRE, read full text and preprints via Europe PMC, discover related datasets via DataCite, and complete DOI / citation links via Crossref / OpenCitations.
+
+<a id="en-arch"></a>
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bonesyear/Academic-Research-MCP/main/docs/architecture-dark.png">
+  <img src="https://raw.githubusercontent.com/bonesyear/Academic-Research-MCP/main/docs/architecture-light.png" alt="academic-research architecture" width="100%">
+</picture>
+
+Main flow: the MCP host talks over stdio to `AcademicGateway` (offline planner `academic_route` + optional budget guard `route_decision`), which dispatches to 13 isolated backend subprocesses (embedding the shared HTTP transport `academic_http.py`) that reach upstream APIs over HTTPS. The dashed amber line below shows credential save and post-restart environment injection via the local setup page.
+
+[Interactive map (HTML, download and open in a browser for zoom / search / tracing)](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.html) · [Archify spec JSON](https://github.com/bonesyear/Academic-Research-MCP/blob/main/docs/architecture.json)
 
 <a id="en-start"></a>
 ## Quick start

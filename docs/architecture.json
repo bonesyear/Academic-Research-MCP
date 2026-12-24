@@ -1,0 +1,524 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Academic-Research-MCP 系统架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/bonesyear/Academic-Research-MCP",
+      "provider": "github",
+      "revision": "3dfbdb822f73601fd3abdca1e42943c15bdf65cf"
+    },
+    "views": [
+      {
+        "id": "main-retrieval-path",
+        "label": "检索主链路",
+        "focus": [
+          "host",
+          "gateway",
+          "child-scholar",
+          "child-bio",
+          "child-web",
+          "http",
+          "up-scholar",
+          "up-fulltext",
+          "up-web"
+        ],
+        "note": "从 MCP 宿主经 AcademicGateway 分发到 13 个后端子进程，再经统一 HTTP 层访问上游。"
+      },
+      {
+        "id": "routing-and-guard",
+        "label": "路由与预算门禁",
+        "focus": [
+          "gateway",
+          "routing",
+          "guard"
+        ],
+        "note": "academic_route 离线规划 plan_id；开启门禁后由 route_decision 做七道检查与双重预算记账。"
+      },
+      {
+        "id": "credential-setup",
+        "label": "凭据与配置页",
+        "focus": [
+          "browser",
+          "setup",
+          "credentials",
+          "gateway"
+        ],
+        "note": "回环配置页写入用户级 credentials.json，网关解析后作为子进程环境变量叠加。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "browser",
+      "type": "external",
+      "label": "用户浏览器",
+      "sublabel": "本地凭据录入表单",
+      "pos": [
+        32,
+        46
+      ],
+      "size": [
+        132,
+        64
+      ]
+    },
+    {
+      "id": "host",
+      "type": "external",
+      "label": "MCP 宿主 / Agent",
+      "sublabel": "Kimi · Claude 等",
+      "pos": [
+        32,
+        330
+      ],
+      "size": [
+        132,
+        88
+      ]
+    },
+    {
+      "id": "setup",
+      "type": "backend",
+      "label": "academic_setup.py",
+      "sublabel": "127.0.0.1:8765 配置页",
+      "tag": "一次性 token",
+      "pos": [
+        234,
+        40
+      ],
+      "size": [
+        188,
+        76
+      ],
+      "sources": [
+        {
+          "path": "servers/academic_setup.py",
+          "label": "配置页服务"
+        }
+      ]
+    },
+    {
+      "id": "routing",
+      "type": "backend",
+      "label": "academic_routing.py",
+      "sublabel": "academic_route 离线规划",
+      "pos": [
+        234,
+        164
+      ],
+      "size": [
+        188,
+        80
+      ],
+      "sources": [
+        {
+          "path": "servers/academic_routing.py",
+          "label": "路由规划"
+        }
+      ]
+    },
+    {
+      "id": "gateway",
+      "type": "backend",
+      "label": "AcademicGateway",
+      "sublabel": "工具聚合 · 命名空间 · 会话管理",
+      "tag": "58 工具（56+2）",
+      "pos": [
+        234,
+        324
+      ],
+      "size": [
+        188,
+        100
+      ],
+      "sources": [
+        {
+          "path": "servers/academic_research_mcp_server.py",
+          "line": 170,
+          "label": "网关主体"
+        },
+        {
+          "path": "launcher.py",
+          "label": "入口"
+        }
+      ]
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "route_decision.py",
+      "sublabel": "七道 pre-dispatch 门禁",
+      "tag": "128 项 LRU 账本",
+      "pos": [
+        234,
+        472
+      ],
+      "size": [
+        188,
+        84
+      ],
+      "sources": [
+        {
+          "path": "servers/route_decision.py",
+          "label": "纯核判定"
+        },
+        {
+          "path": "servers/academic_research_mcp_server.py",
+          "line": 518,
+          "label": "门禁 shell"
+        }
+      ]
+    },
+    {
+      "id": "credentials",
+      "type": "security",
+      "label": "academic_credentials.py",
+      "sublabel": "工具级可用性 · 凭据叠加",
+      "pos": [
+        486,
+        40
+      ],
+      "size": [
+        192,
+        76
+      ],
+      "sources": [
+        {
+          "path": "servers/academic_credentials.py",
+          "label": "凭据模块"
+        }
+      ],
+      "tag": "credentials.json · 0600"
+    },
+    {
+      "id": "child-scholar",
+      "type": "backend",
+      "label": "元数据与引文子进程",
+      "sublabel": "OpenAlex · S2 · Crossref 等",
+      "tag": "6 个源",
+      "pos": [
+        612,
+        284
+      ],
+      "size": [
+        196,
+        84
+      ],
+      "sources": [
+        {
+          "path": "servers/openalex_mcp_server.py",
+          "label": "OpenAlex"
+        },
+        {
+          "path": "servers/crossref_mcp_server.py",
+          "label": "Crossref"
+        }
+      ]
+    },
+    {
+      "id": "child-bio",
+      "type": "backend",
+      "label": "全文与开放获取子进程",
+      "sublabel": "PubMed · arXiv · Unpaywall 等",
+      "tag": "5 个源",
+      "pos": [
+        612,
+        400
+      ],
+      "size": [
+        196,
+        84
+      ],
+      "sources": [
+        {
+          "path": "servers/pubmed_mcp_server.py",
+          "label": "PubMed"
+        },
+        {
+          "path": "servers/arxiv_mcp_server.py",
+          "label": "arXiv"
+        }
+      ]
+    },
+    {
+      "id": "child-web",
+      "type": "backend",
+      "label": "网页搜索子进程",
+      "sublabel": "Tavily · Serper",
+      "tag": "2 个源",
+      "pos": [
+        612,
+        516
+      ],
+      "size": [
+        196,
+        84
+      ],
+      "sources": [
+        {
+          "path": "servers/tavily_mcp_server.py",
+          "label": "Tavily"
+        },
+        {
+          "path": "servers/serper_mcp_server.py",
+          "label": "Serper"
+        }
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "academic_http.py",
+      "sublabel": "内嵌各子进程的 HTTPS 层",
+      "tag": "纯 stdlib",
+      "pos": [
+        856,
+        382
+      ],
+      "size": [
+        168,
+        120
+      ],
+      "sources": [
+        {
+          "path": "servers/academic_http.py",
+          "label": "HTTP 深模块"
+        }
+      ]
+    },
+    {
+      "id": "up-scholar",
+      "type": "cloud",
+      "label": "学术元数据与引文 API",
+      "sublabel": "OpenAlex · Crossref · S2 等",
+      "pos": [
+        1086,
+        284
+      ],
+      "size": [
+        192,
+        84
+      ]
+    },
+    {
+      "id": "up-fulltext",
+      "type": "cloud",
+      "label": "全文与预印本 API",
+      "sublabel": "NCBI/PMC · arXiv 等",
+      "pos": [
+        1086,
+        400
+      ],
+      "size": [
+        192,
+        84
+      ]
+    },
+    {
+      "id": "up-web",
+      "type": "cloud",
+      "label": "网页搜索 API",
+      "sublabel": "Tavily · Serper",
+      "pos": [
+        1086,
+        516
+      ],
+      "size": [
+        192,
+        84
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "网关主进程（stdio MCP · asyncio）",
+      "wraps": [
+        "routing",
+        "gateway",
+        "guard"
+      ],
+      "pad": 24
+    },
+    {
+      "kind": "region",
+      "label": "13 个后端子进程 + 内嵌 HTTP 模块",
+      "wraps": [
+        "child-scholar",
+        "child-bio",
+        "child-web",
+        "http"
+      ],
+      "pad": 26
+    }
+  ],
+  "connections": [
+    {
+      "id": "browser-setup",
+      "from": "browser",
+      "to": "setup",
+      "label": "HTTP 表单",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "setup-credentials",
+      "from": "setup",
+      "to": "credentials",
+      "label": "写入",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "gateway-credentials",
+      "from": "gateway",
+      "to": "credentials",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "host-gateway",
+      "from": "host",
+      "to": "gateway",
+      "label": "stdio MCP",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "labelAt": [
+        199,
+        362
+      ]
+    },
+    {
+      "id": "gateway-routing",
+      "from": "gateway",
+      "to": "routing",
+      "label": "离线规划",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelDy": 6
+    },
+    {
+      "id": "gateway-guard",
+      "from": "gateway",
+      "to": "guard",
+      "label": "plan_id 校验",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        349,
+        448
+      ]
+    },
+    {
+      "id": "gateway-scholar",
+      "from": "gateway",
+      "to": "child-scholar",
+      "label": "stdio MCP",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "labelAt": [
+        568,
+        326
+      ]
+    },
+    {
+      "id": "gateway-bio",
+      "from": "gateway",
+      "to": "child-bio",
+      "label": "stdio MCP",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "labelAt": [
+        568,
+        442
+      ]
+    },
+    {
+      "id": "gateway-web",
+      "from": "gateway",
+      "to": "child-web",
+      "label": "stdio MCP",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "labelAt": [
+        568,
+        558
+      ]
+    },
+    {
+      "id": "scholar-http",
+      "from": "child-scholar",
+      "to": "http",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "bio-http",
+      "from": "child-bio",
+      "to": "http",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "web-http",
+      "from": "child-web",
+      "to": "http",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "http-up-scholar",
+      "from": "http",
+      "to": "up-scholar",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "http-up-fulltext",
+      "from": "http",
+      "to": "up-fulltext",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "http-up-web",
+      "from": "http",
+      "to": "up-web",
+      "fromSide": "right",
+      "toSide": "left"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "单入口聚合，故障隔离",
+      "items": [
+        "1 个 stdio 入口收编 11 学术 + 2 网页源（58 工具），子进程独立、单源故障不传染",
+        "纯 Python 无需 Node，pip 安装后零凭据即可启动"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "路由提效，预算止损",
+      "items": [
+        "离线规划常态仅 2～4 次后端调用，上下文小一个数量级，避开全源慢尾延迟",
+        "少撞匿名限流池、省网页计量额度；开启门禁后超预算硬拦截止损"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "凭据可信，契约跑通",
+      "items": [
+        "缺 key 返回带申请链接的 unconfigured 而非空结果，凭据存用户目录升级不丢",
+        "Agent 自然语言检索闭环可无提示跑通；精细结论仍需区分摘要与全文证据"
+      ]
+    }
+  ]
+}
