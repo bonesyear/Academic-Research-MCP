@@ -6,6 +6,7 @@ Run: python -m unittest tests.test_setup_page -v   (vendored CPython 3.12)
 """
 import http.client
 import json
+import re
 import socket
 import tempfile
 import threading
@@ -927,6 +928,278 @@ class CheckCredentialsPage(PageCase):
         self.assertEqual(creds.load(), {})
         self.assertEqual(self.server.token, TOKEN)
         self.assertTrue(self.thread.is_alive())
+
+
+class BilingualPage(PageCase):
+    BOUNDARY = "----AcadSetupBilingualBoundary"
+
+    def raw_post(self, body, content_type):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/", body=body, headers={"Content-Type": content_type})
+            response = conn.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            conn.close()
+
+    def multipart(self, fields, files):
+        chunks = []
+        for name, value in fields.items():
+            chunks.append(
+                (f"--{self.BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                 f"{value}\r\n").encode("utf-8")
+            )
+        for name, filename, content in files:
+            chunks.append(
+                (f"--{self.BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; "
+                 f"filename=\"{filename}\"\r\nContent-Type: application/json\r\n\r\n").encode("utf-8")
+                + content + b"\r\n"
+            )
+        chunks.append(f"--{self.BOUNDARY}--\r\n".encode("ascii"))
+        return b"".join(chunks), f"multipart/form-data; boundary={self.BOUNDARY}"
+
+    def test_default_and_invalid_lang_stay_chinese(self):
+        for query in ("", "&lang=zh", "&lang=fr", "&lang=en&lang=zh"):
+            status, page = self.request("GET", self.form_url() + query)
+            self.assertEqual(status, 200)
+            self.assertIn('<html lang="zh-CN">', page)
+            self.assertIn("<h1>凭据设置</h1>", page)
+            self.assertIn("保存并关闭</button>", page)
+
+    def test_intro_english_svg_and_links_keep_csp_and_no_script(self):
+        status, page, headers = self._get_with_headers(f"/?token={TOKEN}&lang=en")
+        self.assertEqual(status, 200)
+        self.assertIn('<html lang="en">', page)
+        self.assertIn("13 scholarly and web sources behind one planning entry point", page)
+        self.assertIn("Why use it for unified search", page)
+        self.assertIn("MCP Host / Agent", page)
+        self.assertIn("Upstream APIs", page)
+        self.assertIn("DATA PLANE · RETRIEVAL PATH", page)
+        self.assertNotIn("把 13 个学术与检索数据源", page)
+        self.assertIn(f'href="/?token={TOKEN}&amp;step=form&amp;lang=en"', page)
+        self.assertIn(f'href="/?token={TOKEN}" hreflang="zh-CN"', page)
+        self.assertNotIn("<script", page)
+        self.assertNotIn("<form", page)
+        csp = headers.get("Content-Security-Policy") or ""
+        self.assertIn("default-src 'none'", csp)
+        self.assertNotIn("script-src", csp)
+        self.assertNotIn("unsafe-inline; script", csp)
+
+    def _get_with_headers(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("GET", path)
+            response = conn.getresponse()
+            return response.status, response.read().decode("utf-8"), dict(response.getheaders())
+        finally:
+            conn.close()
+
+    def test_form_english_sections_hidden_lang_and_back_links(self):
+        secret = "stored-bilingual-secret-xyz"
+        creds.save({"CORE_API_KEY": secret})
+        status, page = self.request("GET", self.form_url() + "&lang=en")
+        self.assertEqual(status, 200)
+        self.assertIn('<html lang="en">', page)
+        self.assertIn("<h1>Credential Setup</h1>", page)
+        self.assertIn("Save &amp; close</button>", page)
+        self.assertIn("Check credentials (online)</button>", page)
+        self.assertNotIn("导入 / 导出凭据", page)
+        self.assertNotIn(secret, page)
+        self.assertNotIn("<script", page)
+        self.assertIn("Import / Export Credentials", page)
+        self.assertIn("Daily auto-prompt", page)
+        self.assertIn("Required credentials", page)
+        self.assertIn("Optional credentials", page)
+        self.assertIn("No credential needed", page)
+        self.assertIn("PubMed optional key", page)
+        self.assertIn(">Configured</span>", page)
+        self.assertEqual(page.count('<input type="hidden" name="lang" value="en">'), 4)
+        self.assertIn(f'href="/?token={TOKEN}&amp;step=form" hreflang="zh-CN"', page)
+        self.assertIn(f'href="/?token={TOKEN}&amp;lang=en"', page)
+        self.assertIn(f'href="/?token={TOKEN}&amp;lang=en">← Back to gateway guide', page)
+
+    def test_switch_links_navigate_between_intro_and_form_without_burning_token(self):
+        _, form_en = self.request("GET", self.form_url() + "&lang=en")
+        self.assertIn("Credential Setup", form_en)
+        status, intro_zh = self.request("GET", f"/?token={TOKEN}")
+        self.assertEqual(status, 200)
+        self.assertIn("认识这个网关", intro_zh)
+        self.assertIn(f'href="/?token={TOKEN}&amp;lang=en"', intro_zh)
+        _, intro_en = self.request("GET", f"/?token={TOKEN}&lang=en")
+        self.assertIn(f'href="/?token={TOKEN}&amp;step=form&amp;lang=en"', intro_en)
+        self.assertEqual(self.server.token, TOKEN)
+
+    def test_post_save_in_english_writes_store_and_done_page(self):
+        status, page = self.request(
+            "POST", "/", self.form(token=TOKEN, lang="en", CORE_API_KEY="saved-en-secret"))
+        self.assertEqual(status, 200)
+        self.assertIn('<html lang="en">', page)
+        self.assertIn("<h1>Saved</h1>", page)
+        self.assertIn("restart the MCP connector", page)
+        self.assertIn("CORE: Configured", page)
+        self.assertNotIn("saved-en-secret", page)
+        self.assertNotIn("<script", page)
+        self.assertEqual(creds.load()["CORE_API_KEY"], "saved-en-secret")
+        self.thread.join(timeout=5)
+        self.assertFalse(self.thread.is_alive())
+
+    def test_prompt_switch_in_english_preserves_language(self):
+        status, page = self.request(
+            "POST", "/", self.form(token=TOKEN, lang="en", action="prompt_off"))
+        self.assertEqual(status, 200)
+        self.assertIn("Daily auto-prompt is off", page)
+        self.assertIn("Turn daily prompt back on</button>", page)
+        self.assertEqual(self.server.token, TOKEN)
+        status, page = self.request(
+            "POST", "/", self.form(token=TOKEN, lang="en", action="prompt_on"))
+        self.assertEqual(status, 200)
+        self.assertIn("Daily auto-prompt is back on.", page)
+        self.assertIn("Stop auto-popping</button>", page)
+
+    def test_export_import_and_errors_in_english(self):
+        pw = "472819"
+        creds.save({"CORE_API_KEY": "exp-core-secret-en"})
+        status, headers, body = self.raw_post(
+            self.form(token=TOKEN, lang="en", action="export_credentials",
+                      export_password=pw, export_password_confirm=pw),
+            "application/x-www-form-urlencoded")
+        self.assertEqual(status, 200)
+        self.assertEqual(creds.decrypt_export(json.loads(body.decode("utf-8")), pw),
+                         {"CORE_API_KEY": "exp-core-secret-en"})
+
+        status, _, body = self.raw_post(
+            self.form(token=TOKEN, lang="en", action="export_credentials",
+                      export_password=pw, export_password_confirm="472810"),
+            "application/x-www-form-urlencoded")
+        self.assertEqual(status, 400)
+        self.assertIn(b"do not match", body)
+        self.assertEqual(self.server.token, TOKEN)
+        # Duplicate lang values are rejected like any duplicated strict field.
+        dup = self.form(token=TOKEN, action="export_credentials", export_password=pw,
+                        export_password_confirm=pw) + "&lang=en&lang=zh"
+        self.assertEqual(self.request("POST", "/", dup)[0], 400)
+
+    def test_import_multipart_in_english_merges_and_rejects_cleanly(self):
+        pw = "472819"
+        creds.save({"CORE_API_KEY": "old-core-en", "TAVILY_API_KEY": "donor-tav-en"})
+        content = creds.encrypt_export(pw)
+        envelope = json.dumps(content).encode("utf-8")
+        creds.save({"CORE_API_KEY": "old-core-en"})
+
+        body, ctype = self.multipart(
+            {"token": TOKEN, "lang": "en", "action": "import_credentials", "import_password": pw},
+            [("import_file", "c.json", envelope)])
+        status, _, raw = self.raw_post(body, ctype)
+        page = raw.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn("Imported from file", page)
+        self.assertIn('<html lang="en">', page)
+        self.assertIn('<input type="hidden" name="lang" value="en">', page)
+        self.assertNotIn("donor-tav-en", page)
+        self.assertNotIn(pw, page)
+        self.assertEqual(creds.load()["TAVILY_API_KEY"], "donor-tav-en")
+        self.assertEqual(creds.load()["CORE_API_KEY"], "old-core-en")
+        self.assertEqual(self.server.token, TOKEN)
+
+        body, ctype = self.multipart(
+            {"token": TOKEN, "lang": "en", "action": "import_credentials", "import_password": "999111"},
+            [("import_file", "c.json", envelope)])
+        status, _, raw = self.raw_post(body, ctype)
+        self.assertEqual(status, 400)
+        self.assertIn(b"Decryption failed", raw)
+        self.assertNotIn(b"999111", raw)
+        self.assertEqual(creds.load()["TAVILY_API_KEY"], "donor-tav-en")
+
+    def test_online_check_report_english_and_all_details_translated(self):
+        core_val, serper_val, oa_val = (
+            "typed-core-en-secret", "bad-serper-en-secret", "limited-oa-en-secret")
+        creds.save({"CORE_API_KEY": "stored-core-en"})
+
+        def fake_probe(backend, value, timeout):
+            if backend == "core":
+                return b"{}"
+            if backend == "serper":
+                raise HttpError("HTTP 401", status=401)
+            raise HttpError("HTTP 429", status=429)
+
+        with mock.patch.object(creds, "_live_probe", side_effect=fake_probe):
+            status, page = self.request(
+                "POST", "/", self.form(
+                    token=TOKEN, lang="en", action="check_credentials",
+                    CORE_API_KEY=core_val, SERPER_API_KEY=serper_val, OPENALEX_API_KEY=oa_val))
+        self.assertEqual(status, 200)
+        self.assertIn('id="check-results"', page)
+        block = page[page.index('id="check-results"'):page.index('class="cred-form"')]
+        self.assertIn("Online Credential Check Report", block)
+        self.assertIn(">Verified</span>", block)
+        self.assertIn("Invalid (rejected by source)", block)
+        self.assertIn("Unverified for now", block)
+        self.assertIn("Source returned HTTP 401; the credential was rejected or lacks permission.", block)
+        self.assertIn("Source is rate-limiting or temporarily unavailable (HTTP 429)", block)
+        self.assertIn('name="lang" value="en"', page)
+        self.assertNotIn("验证通过", block)
+        self.assertNotIn("无效（源站拒绝）", block)
+        for secret in (core_val, serper_val, oa_val):
+            self.assertNotIn(secret, page)
+        self.assertEqual(creds.load()["CORE_API_KEY"], "stored-core-en")
+        self.assertEqual(self.server.token, TOKEN)
+
+    def test_every_check_detail_branch_has_an_english_translation(self):
+        cjk = re.compile(r"[一-鿿]")
+        rows = []
+
+        def make_prober(outcome):
+            def _probe(backend, value, timeout):
+                if outcome is None:
+                    return b"{}"
+                code, msg = outcome
+                if code == "raise":
+                    raise RuntimeError(msg)
+                raise HttpError(msg, status=None if code == "timeout" else code)
+            return _probe
+
+        cases = [
+            ("core", "k", None), ("openalex", "k", (401, "HTTP 401")),
+            ("tavily", "k", (401, "HTTP 401")),
+            ("core", "k", (401, "attention required cloudflare")),
+            ("core", "k", (401, "not enough credits")),
+            ("unpaywall", "e@example.org", (401, "HTTP 401")),
+            ("pubmed", "k", (400, "api key invalid")),
+            ("tavily", "k", (400, "api_key invalid")),
+            ("openalex", "k", ("timeout", "timed out")),
+            ("openalex", "k", (429, "HTTP 429")), ("openalex", "k", (503, "HTTP 503")),
+            ("openalex", "k", (418, "HTTP 418")), ("core", "k", ("raise", "boom")),
+            ("opencitations", "k", None), ("unpaywall", "e@example.org", None),
+        ]
+        for backend, val, outcome in cases:
+            info = creds.source_info(backend)
+            merged = {info["env"][0]: val} if info["env"] else {}
+            merged[creds.CONTACT_EMAIL_ENV] = "e@example.org"
+            rows.append(creds._check_source(info, merged, 1.0, make_prober(outcome)))
+
+        def no_probe(backend, value, timeout):
+            raise AssertionError("probe must not run on this branch")
+
+        for name in ("crossref", "arxiv", "serper", "tavily", "pubmed", "openalex", "openaire"):
+            rows.append(creds._check_source(creds.source_info(name), {}, 1.0, no_probe))
+        rows.append(creds._check_source(
+            creds.source_info("core"), {"CORE_API_KEY": "bad key"}, 1.0, no_probe))
+        rows.append(creds._check_source(
+            creds.source_info("core"), {"CORE_API_KEY": "x\ny"}, 1.0, no_probe))
+        rows.append(creds._check_source(
+            creds.source_info("unpaywall"), {creds.CONTACT_EMAIL_ENV: "not-an-email"}, 1.0, no_probe))
+        rows.append({
+            "status_text": "暂时无法确认",
+            "detail": "检查超时或未能完成，不能据此判定凭据无效；请稍后重试。",
+        })
+
+        self.assertGreater(len(rows), 25)
+        for row in rows:
+            status_en = setup._check_status_text_en(row) if "state" in row else setup._t(
+                "en", row["status_text"], "Unverified for now")
+            detail_en = setup._check_detail_en(row["detail"])
+            self.assertFalse(cjk.search(status_en), status_en)
+            self.assertFalse(cjk.search(detail_en), detail_en)
 
 
 if __name__ == "__main__":
