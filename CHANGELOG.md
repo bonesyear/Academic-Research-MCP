@@ -1,6 +1,31 @@
 # 版本变更记录
 
-已发布版本 `1.0.0`–`1.1.0` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
+已发布版本 `1.0.0`–`1.1.1` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
+
+## 1.1.1（2026-12-25）
+
+自 `1.1.0` 以来的补丁版本：配置页支持中英双语切换（PR #7，提交 `314e33c`，合并提交 `030c990`）与中文表单页多余 `</p>` 闭合标签修复（提交 `cf6c823`）；版本号 `1.1.1` 与本小节在同一发版提交中更新，轻量 tag `v1.1.1` 指向该提交（不改已发布的 `v1.1.0` tag，因 `1.1.0` 的 GitHub tag/Release 已在更早提交发布）。完整发布说明、tag 提交哈希、canonical wheel sha256 与验证记录见 [GitHub Release v1.1.1](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.1.1)。**本小节提交时不含 PyPI 上传**：PyPI 发布需另行授权并由用户在本人终端通过 twine 上传；线上连接器升级与重启亦需另行授权。
+
+### 行为变化与升级须知
+
+- **配置页新增中英双语切换（零脚本服务端渲染）**：右上角新增「中文 / English」切换栏。默认中文及缺失、`zh`、非法或重复 `lang` 参数均渲染原中文页面；仅 `lang=en` 渲染英文。覆盖介绍页（含内联 SVG 架构图英文标签）、凭据表单页（主表单、导入导出卡片、每日弹页开关、PubMed 可选区）、在线检查报告（状态标签与全部探测详情分支英文映射，未知详情原样回退）、错误提示页与保存完成页。
+- **语言跨请求保持方式**：英文模式链接追加 `lang=en`，4 个表单（凭据保存/在线检查、加密导出、解密导入、每日弹页开关）输出隐藏字段 `lang=en`；`POST` 参数白名单允许至多一个 `lang` 并拒绝重复值。切换语言为纯链接跳转，**不会保留尚未保存的输入草稿**（保持 `default-src 'none'` 禁脚本 CSP 不变，也避免 key 进入 URL 或浏览器历史）；保存成功后的完成页不渲染切换栏。
+- **既有基线不变**：56 个后端 handler / 58 个公开工具、`openaire_search` 键名、每日自动弹凭据配置页与两个关闭开关（`.setup_prompt_disabled`、`ACADEMIC_SETUP_PROMPT=0`）、PubMed 空 `NCBI_API_KEY` 豁免、一次性 token、凭据写入与校验逻辑、6 位密码加密导入导出格式均保持不变；凭据存储业务模块未改动。
+
+### 修复
+
+- **中文表单页多余 `</p>` 闭合标签**：`_prompt_section` 中文提示串原先自带 `</p>` 又由模板末尾再闭合一次，英文无此问题；已统一为模板末尾闭合（`cf6c823`），并清理介绍页页脚一处无占位符的多余 f-string 前缀。
+
+### 发布验证摘要
+
+以下为发版提交干净 `git archive` 与隔离环境实测；最终 canonical wheel sha256 与大小记录于 GitHub Release 正文（本文件不内嵌自指哈希），GitHub 端 CodeQL 结果亦在 Release 中核验记录：
+
+- **L1 离线全量测试（干净 `git archive` 双模式）**：Python `3.12.13`、Windows x64、隔离 `HOME`/`USERPROFILE`、`ACADEMIC_SETUP_PROMPT=0` 并拦截非回环 socket 连接：干净 archive（无 `vendor/`）+ 外部 `mcp==1.30.0` 与加 `vendor/`（vendored `mcp 1.28.0`）均 **716 通过 / 0 失败 / 0 错误 / 0 跳过**（exit 0），含新增 `BilingualPage` 10 项双语测试与 78 项未改动的配置页/弹页既有测试。
+- **HTML 与构建检查**：中英文介绍页、表单页、完成页 6 个变体 `<p>` 标签深度配对检查均为 0 残留/0 多余闭合；本 Release 附件 canonical wheel 由 `git archive` 构建，`scan_wheel` 0 凭据命中、0 非占位邮箱、0 禁入项、必需文件齐全，`twine 7.0.0` `python -m twine check` 为 `PASSED`；非 `dist-info` 文件内容与对应 git blob LF 换行归一化一致（未声称原始 CRLF 字节相等）。
+- **隔离 wheel 安装冒烟（stdio MCP 实测）**：全新 Python `3.12.13` venv 安装 canonical wheel（外部 `mcp 1.30.0`），隔离 `HOME`/`USERPROFILE` 下握手与调用实测 `serverInfo.version="1.1.1"`、`tools/list` 58 个公开工具、`academic_status` 返回 `tool_count=56` / `public_tool_count=58` / `backend_count=13` / `ready_backend_count=13`（`ready` 仅代表后端进程健康，不代表上游 API 连通），隔离 HOME 未生成凭据文件。
+- **范围与未测边界（如实披露）**：未重跑 L2 全量真实上游分组测试（含「零凭据匿名测试组（故意不带 key）」）、L3 严格演练与 L4 宿主采纳；未在 Python 3.10/3.11/3.14 完整套件、macOS/Linux 真机或物理第二台机器上实测。`README_PYPI.md` 本次仅同步版本号标注。线上 Qoder 连接器未在本次发版中升级或重启。
+
+Compare: https://github.com/bonesyear/Academic-Research-MCP/compare/v1.1.0...v1.1.1
 
 ## 1.1.0（2026-12-25）
 

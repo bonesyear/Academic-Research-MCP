@@ -1,7 +1,7 @@
 {
   "$schema": "https://catalog.msh.team/misc/kimi.plugin.schema.json",
   "name": "academic-research",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "统一检索学术论文、作者、机构、引文、数据集与开放全文，整合 OpenAlex、Semantic Scholar、PubMed、arXiv、CrossRef、Europe PMC、OpenAIRE、DataCite 等来源。新增确定性混合路由规划工具 academic_route：先离线规划意图、主备后端与停止条件（不发起任何上游请求），再由 Agent 解析真实工具名执行并核验证据。开启路由门禁（ACADEMIC_ROUTE_ENFORCE=1）时，网关按 plan_id 强制计划校验，并以服务端绑定的 max_backends（去重后端数）与 max_calls（总调用次数）双重预算在分派前预防性拒绝超限调用。",
   "keywords": [
     "学术研究",
