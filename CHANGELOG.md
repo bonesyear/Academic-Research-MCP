@@ -1,10 +1,15 @@
 # 版本变更记录
 
-已发布版本 `1.0.0`–`1.0.5` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
+已发布版本 `1.0.0`–`1.0.5.post1` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
 
 ## 1.0.5.post1（2026-12-24）
 
-纯文档对齐的 post 版本（PEP 440 post-release）。**当前状态：已合并至 `main` 并升级版本号至 `1.0.5.post1`，尚未打 tag、未建 GitHub Release、未上传 PyPI**；本段状态会在发版流程推进后更新，完整发布说明与验证记录以对应 GitHub Release 为准。
+自 `1.0.5` 以来的纯文档对齐 post 版本（版本提交 `a660ca8`，PyPI 实际上传完成于 `2026-12-25`）。**当前状态：已打轻量 tag `v1.0.5.post1`（指向版本提交 `a660ca8`，从未移动）、已发布 GitHub Release `v1.0.5.post1`（`latest`，仅 1 个 canonical wheel 附件）并已上传 PyPI `1.0.5.post1`、完成发布后验证**；完整发布说明与验证记录见 [GitHub Release v1.0.5.post1](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.0.5.post1)。
+
+### 发布验证与 PyPI 发布记录摘要
+
+- **打 tag / 上传 PyPI 前门禁（在版本提交 `a660ca8` 的干净 `git archive` 上完成）**：L1 在 Python `3.12.13`、隔离 `HOME`/`USERPROFILE`、非回环 socket 拦截下，干净外部 `mcp 1.30.0`（无 `vendor/`）与同 archive 加 `vendor/`（vendored `mcp 1.28.0`，已断言从 `vendor/` 加载）两种模式均 **652/652** 通过（0 失败/0 错误/0 跳过）。发布 wheel **32 项**（25 个非 `dist-info` 文件、148,484 字节、0 `vendor/`、无 sdist），`scan_wheel` 0 命中，`twine 7.0.0` `twine check` 通过；`METADATA` 正文 LF 与 `README_PYPI.md` 完全一致。与 PyPI `1.0.5` 正式 wheel 逐文件对比仅 `kimi.plugin.json` 与 `academic_research_mcp_server.py` 各 1 行版本号及 `METADATA`/`RECORD` 变化（运行时逻辑零变化），25 个非 `dist-info` 文件 LF 归一化后与 `git show a660ca8:<path>` 一致（未声称原始 CRLF 字节相等）。用官方 `readme-renderer==46.0`（`comrak 0.0.16`、`nh3`）+ 模拟 `camoify` 实测 `README_PYPI.md` **56 个页内锚点 0 断链**、`<source>` 0、`<details>` 4 组全保留。85 个受控文件 `scan_text` 共 66 处既有命中（`tests/` 合成样例与父提交已有的公开哈希串），按 `(file, label)` 统计与父提交 `11eb04a` 完全一致、**0 新增**（`README_PYPI.md` 0 命中）。CodeQL `Analyze (python)` 与 `update-pip-graph` 在 `a660ca8` 上均 `completed/success`。隔离安装 wheel 冒烟 `serverInfo.version=1.0.5.post1`、58 工具、13/13 后端进程 `ready`。因运行时代码与 `1.0.5` 经 wheel diff 证明一致，未重跑 L2–L4；`kimi.plugin.json` 外部 `$schema` 地址 DNS 不可达未做在线校验。
+- **PyPI 发布与发布后验证（2026-12-25）**：用户在本人终端用 twine `7.0.0` 上传上述 canonical wheel（助手未接触 token、未代为上传），PyPI 记录上传时间 `2026-12-25T02:41:08Z`（UTC），仅 1 个 wheel 文件、无 sdist。带 `?cb=` 防缓存参数每 15 秒轮询：轮询 1（`+4.97s`）版本化 JSON 已生效但未带版本号 JSON 与 Simple 索引仍有 `1.0.5` 缓存；轮询 2（**`+25.91s`**）未带版本 JSON、版本化 JSON、Simple HTML、Simple JSON 四面全部收敛到 `1.0.5.post1`，`pip index versions --no-cache-dir` 同步显示 `1.0.5.post1` 最新。PyPI 实下文件 sha256（`bd7b5b…`）与 GitHub Release 附件 `digest`、本地 canonical wheel 三方一致。PyPI `info.description` 与 `README_PYPI.md` 一致并经 `readme-renderer[md]==46.0` 复算 56 锚点 0 断链（PyPI HTML 页直抓返回 Fastly JS 挑战，未声称肉眼浏览器核对）。全新 Python `3.12.13` venv 未固定版本 `pip install --no-cache-dir academic-research` 装到 `1.0.5.post1`（外部 `mcp 1.30.0`），隔离 HOME 冒烟 `serverInfo.version=1.0.5.post1`、58 工具、13/13 进程 `ready`、隔离 HOME 无凭据文件生成；真实凭据库与 OpenAIRE 缓存 sha256 前后未变。tag `v1.0.5.post1` 保持在 `a660ca8` 未移动，GitHub Release 已追加 `Post-publication verification` 段。
 
 ### 行为变化与升级须知
 
