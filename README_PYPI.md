@@ -1,6 +1,6 @@
 # academic-research
 
-> **PyPI 页面说明**：本页对应 PyPI 包 `academic-research==1.0.5.post1`。`1.0.5.post1` 与 `1.0.5` 的网关与后端功能代码完全一致，仅因已上传 PyPI 的 `1.0.5` 包描述不可修改，以 PEP 440 post 版本发布与 GitHub 同步的中英双语说明与架构图。交互式架构图与深浅色自适应版本见 [GitHub 仓库](https://github.com/bonesyear/Academic-Research-MCP)。
+> **PyPI 页面说明**：本页对应 PyPI 包 `academic-research==1.1.0`，内容与 GitHub 仓库说明同步。交互式架构图与深浅色自适应版本见 [GitHub 仓库](https://github.com/bonesyear/Academic-Research-MCP)。
 
 **[中文说明](#academic-research) ｜ [English](#academic-research-english)**
 
@@ -221,7 +221,7 @@ Apache-2.0，见 [LICENSE](https://github.com/bonesyear/Academic-Research-MCP/bl
 
 # academic-research (English)
 
-> **Note on this PyPI page**: this page documents PyPI package `academic-research==1.0.5.post1`. Runtime gateway and backend code are identical to `1.0.5`; the post-release version number is used only because an uploaded PyPI release description cannot be edited, to ship the bilingual README and architecture diagrams synced with GitHub.
+> **Note on this PyPI page**: this page documents PyPI package `academic-research==1.1.0` and is kept in sync with the GitHub repository README.
 
 **An MCP gateway for academic Q&A and literature research**: ask in natural language. It plans a retrieval route and call budget offline first, then queries 11 scholarly APIs (OpenAlex, PubMed, arXiv, Semantic Scholar, etc.) plus 2 web search sources on demand for papers, citations, and legal open-access full text.
 
