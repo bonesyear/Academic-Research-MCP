@@ -575,9 +575,34 @@ class HostThrottle(unittest.TestCase):
         self.assertEqual(str(err), "HTTP 503: x")
 
     def test_concurrent_claims_get_distinct_slots(self):
-        with self.rate(interval=1.0):
+        # Fixed clock: consecutive real-clock calls can cross a microsecond tick and
+        # turn exact waits 1.0 / 2.0 into 0.999998..., which is correct spacing.
+        with self.rate(interval=1.0), mock.patch("academic_http.time.monotonic", return_value=100.0):
             waits = [academic_http._claim_slot("u.test", 1.0) for _ in range(3)]
         self.assertEqual(waits, [0.0, 1.0, 2.0])
+
+    def test_parallel_threads_claim_non_overlapping_slots(self):
+        import threading
+
+        barrier = threading.Barrier(6)
+        results = []
+        lock = threading.Lock()
+
+        def claim():
+            barrier.wait()
+            wait = academic_http._claim_slot("parallel.test", 0.5)
+            with lock:
+                results.append((time.monotonic() + wait, wait))
+
+        with mock.patch("academic_http.time.monotonic", return_value=200.0):
+            threads = [threading.Thread(target=claim) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+        # At fixed clock 200.0 all six start slots must be distinct 0.5s-spaced reservations.
+        self.assertEqual(sorted(round(wait, 4) for _, wait in results),
+                         [0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
 
 
 class JitterBackoff(unittest.TestCase):

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Unpaywall legal open-access location MCP server."""
 
-import os
 import urllib.parse
 
 from academic_common import _respond

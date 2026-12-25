@@ -2,6 +2,7 @@
 """OpenCitations citation and reference expansion MCP server."""
 
 import os
+import re
 import urllib.parse
 
 from academic_common import _bounded, _respond
@@ -14,7 +15,9 @@ OPENCITATIONS_TOKEN = os.environ.get("OPENCITATIONS_ACCESS_TOKEN", "")
 
 
 def _opencitations_query(kind: str, doi: str, limit: int):
-    identifier = "doi:" + urllib.parse.quote(doi.strip().removeprefix("doi:"), safe="")
+    normalized = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", doi.strip(),
+                        flags=re.IGNORECASE)
+    identifier = "doi:" + urllib.parse.quote(normalized, safe="")
     headers = {"authorization": OPENCITATIONS_TOKEN} if OPENCITATIONS_TOKEN else {}
     data = fetch_json(f"https://api.opencitations.net/index/v2/{kind}/{identifier}", headers=headers)
     cap = _bounded(limit, 20, 200)

@@ -1002,7 +1002,8 @@ def _format_mla(article):
     if author_str:
         parts.append(author_str if author_str.endswith(".") else f"{author_str}.")
     if article.get("title"):
-        parts.append(f'"{re.sub(r"\\.\\s*$", "", article["title"])}."')
+        title = re.sub(r"\.\s*$", "", article["title"].strip())
+        parts.append(f'"{title}."')
     journal = article.get("journalInfo") or {}
     if journal.get("title"):
         details = [f"*{journal['title']}*"]

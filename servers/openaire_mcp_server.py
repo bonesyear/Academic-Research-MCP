@@ -97,9 +97,15 @@ def _openaire_token():
             except OSError:
                 # Caching a rotated token is best-effort; a read-only cache never fails the search.
                 pass
+            try:
+                ttl = int(data.get("expires_in") or 600)
+                if ttl <= 0:
+                    ttl = 600
+            except (TypeError, ValueError):
+                ttl = 600
             _OPENAIRE_ACCESS.update({
                 "token": access_token,
-                "expires_at": now + int(data.get("expires_in", 600)),
+                "expires_at": now + ttl,
             })
             _OPENAIRE_LOCAL.note = ""
             return access_token

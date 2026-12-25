@@ -475,13 +475,23 @@ class SetupHandler(BaseHTTPRequestHandler):
                 return
             stored = creds.load()
             openaire_changed = False
+            updates = {}
+            try:
+                for name in allowed:
+                    raw = (params.get(name) or [""])[0]
+                    value = creds.clean_value(name, raw)
+                    if value:
+                        updates[name] = value
+            except ValueError:
+                self._send(400, _page(_sheet(
+                    "<h1>400</h1><p>输入格式不正确（凭据含控制字符，或联系邮箱格式不正确），"
+                    "本次未写入任何凭据，页面链接仍有效。</p>")))
+                return
             # Empty fields leave the store untouched, so an unfilled form never deletes a key.
-            for name in allowed:
-                value = (params.get(name) or [""])[0].strip()
-                if value:
-                    if name == "OPENAIRE_REFRESH_TOKEN" and value != stored.get(name):
-                        openaire_changed = True
-                    stored[name] = value
+            for name, value in updates.items():
+                if name == "OPENAIRE_REFRESH_TOKEN" and value != stored.get(name):
+                    openaire_changed = True
+                stored[name] = value
             try:
                 creds.save(stored)
             except OSError:

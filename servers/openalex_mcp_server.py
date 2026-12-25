@@ -6,13 +6,19 @@ import json
 import os
 import urllib.parse
 
+from academic_common import _bounded
 from academic_http import HttpError, begin_call, fetch_json, scrub_error
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("openalex", log_level="ERROR")
 BASE = "https://api.openalex.org"
 API_KEY = os.environ.get("OPENALEX_API_KEY", "")
-TIMEOUT = int(os.environ.get("OPENALEX_TIMEOUT", "120"))
+try:
+    TIMEOUT = float(os.environ.get("OPENALEX_TIMEOUT") or 120)
+    if TIMEOUT <= 0:
+        TIMEOUT = 120
+except ValueError:
+    TIMEOUT = 120
 
 
 def _entity_path(kind, openalex_id):
@@ -93,13 +99,14 @@ def search_works(search: str, per_page: int = 10, page: int = 1, sort: str = "ci
     """Search OpenAlex works -- 2-3 short keywords best. detail='summary' (default) returns compact records; detail='full' returns complete work records. Returns at most 10 records."""
     if detail not in ("summary", "full"):
         return json.dumps({"source": "openalex", "error": f"Invalid detail value: {detail!r}. Must be 'summary' or 'full'."}, ensure_ascii=False, indent=2)
-    p = {"search": search, "per_page": min(per_page, 10), "page": page, "sort": sort}
+    size = _bounded(per_page, 10, 10)
+    p = {"search": search, "per_page": size, "page": _bounded(page, 1, 1000000), "sort": sort}
     if filter:
         p["filter"] = filter
     result = _api(f"works?{_q(p)}")
     if result.get("error"):
         return _error(result)
-    works = result.get("results", [])[:min(per_page, 10)]
+    works = result.get("results", [])[:size]
     if detail == "summary":
         works = [_summarize_work(work) for work in works]
     return json.dumps({"meta": result.get("meta", {}), "results": works, "total": result.get("meta", {}).get("count", 0), "detail": detail}, ensure_ascii=False, indent=2)
@@ -109,30 +116,30 @@ def search_works(search: str, per_page: int = 10, page: int = 1, sort: str = "ci
 @_guarded
 def search_authors(search: str, per_page: int = 10) -> str:
     """Search OpenAlex authors by name. Returns at most 10 records."""
-    result = _api(f"authors?{_q({'search': search, 'per_page': min(per_page, 10)})}")
+    result = _api(f"authors?{_q({'search': search, 'per_page': _bounded(per_page, 10, 10)})}")
     if result.get("error"):
         return _error(result)
-    return json.dumps({"meta": result.get("meta", {}), "results": result.get("results", [])[:min(per_page, 10)]}, ensure_ascii=False, indent=2)
+    return json.dumps({"meta": result.get("meta", {}), "results": result.get("results", [])[:_bounded(per_page, 10, 10)]}, ensure_ascii=False, indent=2)
 
 
 @mcp.tool()
 @_guarded
 def search_institutions(search: str, per_page: int = 10) -> str:
     """Search OpenAlex institutions. Returns at most 10 records."""
-    result = _api(f"institutions?{_q({'search': search, 'per_page': min(per_page, 10)})}")
+    result = _api(f"institutions?{_q({'search': search, 'per_page': _bounded(per_page, 10, 10)})}")
     if result.get("error"):
         return _error(result)
-    return json.dumps({"meta": result.get("meta", {}), "results": result.get("results", [])[:min(per_page, 10)]}, ensure_ascii=False, indent=2)
+    return json.dumps({"meta": result.get("meta", {}), "results": result.get("results", [])[:_bounded(per_page, 10, 10)]}, ensure_ascii=False, indent=2)
 
 
 @mcp.tool()
 @_guarded
 def search_sources(search: str, per_page: int = 10) -> str:
     """Search OpenAlex sources (journals). Returns at most 10 records."""
-    result = _api(f"sources?{_q({'search': search, 'per_page': min(per_page, 10)})}")
+    result = _api(f"sources?{_q({'search': search, 'per_page': _bounded(per_page, 10, 10)})}")
     if result.get("error"):
         return _error(result)
-    return json.dumps({"meta": result.get("meta", {}), "results": result.get("results", [])[:min(per_page, 10)]}, ensure_ascii=False, indent=2)
+    return json.dumps({"meta": result.get("meta", {}), "results": result.get("results", [])[:_bounded(per_page, 10, 10)]}, ensure_ascii=False, indent=2)
 
 
 @mcp.tool()

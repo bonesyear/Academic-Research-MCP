@@ -3,6 +3,7 @@
 import email.utils
 import http.client
 import json
+import math
 import os
 import random
 import re
@@ -31,7 +32,17 @@ USER_AGENT_NO_CONTACT = "AcademicResearchMCP/1.0"
 USER_AGENT = (
     f"{USER_AGENT_NO_CONTACT} (mailto:{CONTACT_EMAIL})" if CONTACT_EMAIL else USER_AGENT_NO_CONTACT
 )
-PER_ATTEMPT_TIMEOUT = int(os.environ.get("ACADEMIC_TIMEOUT", "60"))
+def _positive_float(raw, default):
+    """Parse a positive finite float; blank, non-numeric or non-positive values use default."""
+    try:
+        text = str(raw or "").strip()
+        value = float(text) if text else default
+    except (TypeError, ValueError):
+        return float(default)
+    return value if math.isfinite(value) and value > 0 else float(default)
+
+
+PER_ATTEMPT_TIMEOUT = _positive_float(os.environ.get("ACADEMIC_TIMEOUT"), 60.0)
 # shortcut: 32 MB keeps the documented 23.3 MB Crossref page working; raise it if a real
 # upstream needs more.
 MAX_BODY_BYTES = 32 * 1024 * 1024
@@ -90,7 +101,8 @@ class HttpError(RuntimeError):
         self.retryable = bool(retryable)
 
 
-_DEADLINE_AT = None  # per call; the redirect handler reads it between hops
+_DEADLINE_AT = None  # legacy module fallback; per-thread state lives in _LOCAL
+_LOCAL = threading.local()
 
 
 class _BoundedDrain:
@@ -124,7 +136,12 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
             raise
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if _DEADLINE_AT is not None and time.monotonic() > _DEADLINE_AT:
+        # Thread-local first so concurrent tool calls in one backend never overwrite
+        # each other's redirect deadline; fall back to the module global for tests.
+        deadline_at = getattr(_LOCAL, "deadline_at", None)
+        if deadline_at is None:
+            deadline_at = _DEADLINE_AT
+        if deadline_at is not None and time.monotonic() > deadline_at:
             raise HttpError("Redirect chain exceeded the call deadline",
                             status=code, url=redact_url(newurl), retryable=False)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -149,11 +166,11 @@ urllib.request.install_opener(urllib.request.build_opener(_SafeRedirects()))
 
 
 def _default_deadline():
-    override = os.environ.get("ACADEMIC_HTTP_DEADLINE")
-    if override:
-        return float(override)
+    override = _positive_float(os.environ.get("ACADEMIC_HTTP_DEADLINE"), 0.0)
+    if override > 0:
+        return override
     # Stay inside the gateway's call timeout so a backend never outlives its own dispatch.
-    return 0.75 * float(os.environ.get("ACADEMIC_GATEWAY_CALL_TIMEOUT", "120"))
+    return 0.75 * _positive_float(os.environ.get("ACADEMIC_GATEWAY_CALL_TIMEOUT"), 120.0)
 
 
 @dataclass(frozen=True)
@@ -192,9 +209,14 @@ def _declared_rates():
 HOST_RATES = _declared_rates()
 _NEXT_ALLOWED = {}
 _GATE_LOCK = threading.Lock()
-# Every credential value this process has sent upstream, so an error raised outside the
-# transport (adapter projection, validation) can still honour invariant A.
-_SENT_SECRETS = set()
+# Every credential value this thread has sent upstream, so an error raised outside the
+# transport (adapter projection, validation) can still honour invariant A without one
+# thread's begin_call() wiping another concurrent tool call's redaction set.
+def _sent_secrets():
+    values = getattr(_LOCAL, "sent_secrets", None)
+    if values is None:
+        values = _LOCAL.sent_secrets = set()
+    return values
 
 
 def _claim_slot(host, interval, max_wait=None):
@@ -298,16 +320,16 @@ def _scrub(text, values):
 
 def scrub_error(text):
     """Invariant A for an error the transport did not raise: scrub against what we sent."""
-    return _scrub(str(text), _SENT_SECRETS)
+    return _scrub(str(text), _sent_secrets())
 
 
 def begin_call():
     """Scope invariant A to one tool invocation: forget secrets sent by earlier calls.
 
-    Without this the set grows for the life of the process and one call's value would be
+    Without this the set grows for the life of the thread and one call's value would be
     redacted out of every later, unrelated error message.
     """
-    _SENT_SECRETS.clear()
+    _sent_secrets().clear()
 
 
 def _retry_after(headers):
@@ -339,7 +361,7 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
     payload, all_headers = _encode_body(body, all_headers)
     safe_url = redact_url(url)
     secrets = _secret_values(url, all_headers, payload)
-    _SENT_SECRETS.update(secrets)
+    _sent_secrets().update(secrets)
     host = urllib.parse.urlsplit(url).hostname or ""
     rate = HOST_RATES.get(host)
     # The table is a floor: an adapter may declare a stricter rate but can never weaken one.
@@ -348,79 +370,81 @@ def _fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=No
     retryable_call = bool(idempotent) if idempotent is not None else method in SAFE_METHODS
     attempts = max(1, policy.attempts) if retryable_call else 1
     start = time.monotonic()
-    global _DEADLINE_AT
-    _DEADLINE_AT = start + policy.deadline
+    _LOCAL.deadline_at = start + policy.deadline
     last_message, last_status = "no attempt completed", None
 
-    for attempt in range(attempts):
-        remaining = policy.deadline - (time.monotonic() - start)
-        if remaining <= 0:
-            break
-        if interval > 0:
-            wait = _claim_slot(host, interval, max_wait=remaining)
-            if wait >= remaining:
-                raise HttpError(
-                    f"Throttle wait of {wait:.1f}s exceeds the remaining deadline",
-                    status=None, url=safe_url, retryable=True)
-            if wait > 0:
-                time.sleep(wait)
-                remaining = policy.deadline - (time.monotonic() - start)
-                if remaining <= 0:
-                    break
-        req = urllib.request.Request(url, data=payload, headers=all_headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=min(cap, remaining)) as response:
-                status = getattr(response, "status", None) or response.getcode()
-                data = response.read(MAX_BODY_BYTES + 1)
-                if len(data) > MAX_BODY_BYTES:
-                    raise HttpError(f"Response body exceeded {MAX_BODY_BYTES} bytes",
-                                    status=status, url=safe_url, retryable=False)
-        except urllib.error.HTTPError as exc:
+    try:
+        for attempt in range(attempts):
+            remaining = policy.deadline - (time.monotonic() - start)
+            if remaining <= 0:
+                break
+            if interval > 0:
+                wait = _claim_slot(host, interval, max_wait=remaining)
+                if wait >= remaining:
+                    raise HttpError(
+                        f"Throttle wait of {wait:.1f}s exceeds the remaining deadline",
+                        status=None, url=safe_url, retryable=True)
+                if wait > 0:
+                    time.sleep(wait)
+                    remaining = policy.deadline - (time.monotonic() - start)
+                    if remaining <= 0:
+                        break
+            req = urllib.request.Request(url, data=payload, headers=all_headers, method=method)
             try:
-                raw_detail = exc.read(400)
-            except (http.client.HTTPException, OSError) as read_exc:
-                last_message, last_status = f"Network error: {_scrub(str(read_exc), secrets)}", None
+                with urllib.request.urlopen(req, timeout=min(cap, remaining)) as response:
+                    status = getattr(response, "status", None) or response.getcode()
+                    data = response.read(MAX_BODY_BYTES + 1)
+                    if len(data) > MAX_BODY_BYTES:
+                        raise HttpError(f"Response body exceeded {MAX_BODY_BYTES} bytes",
+                                        status=status, url=safe_url, retryable=False)
+            except urllib.error.HTTPError as exc:
+                try:
+                    raw_detail = exc.read(400)
+                except (http.client.HTTPException, OSError) as read_exc:
+                    last_message, last_status = f"Network error: {_scrub(str(read_exc), secrets)}", None
+                    if attempt == attempts - 1:
+                        raise HttpError(last_message, status=None, url=safe_url,
+                                        retryable=retryable_call) from read_exc
+                    delay = _backoff(policy, attempt, rate)
+                else:
+                    detail = _scrub(raw_detail.decode("utf-8", errors="replace"), secrets)
+                    last_message, last_status = f"HTTP {exc.code}: {detail}", exc.code
+                    retryable = exc.code in RETRYABLE_STATUS and retryable_call
+                    if not retryable or attempt == attempts - 1:
+                        raise HttpError(last_message, status=exc.code, url=safe_url,
+                                        retryable=retryable) from exc
+                    delay = _retry_after(exc.headers)
+                    if delay is None:
+                        delay = _backoff(policy, attempt, rate)
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+                reason = _scrub(str(getattr(exc, "reason", exc)), secrets)
+                last_message, last_status = f"Network error: {reason}", None
                 if attempt == attempts - 1:
                     raise HttpError(last_message, status=None, url=safe_url,
-                                    retryable=retryable_call) from read_exc
+                                    retryable=retryable_call) from exc
                 delay = _backoff(policy, attempt, rate)
             else:
-                detail = _scrub(raw_detail.decode("utf-8", errors="replace"), secrets)
-                last_message, last_status = f"HTTP {exc.code}: {detail}", exc.code
-                retryable = exc.code in RETRYABLE_STATUS and retryable_call
-                if not retryable or attempt == attempts - 1:
-                    raise HttpError(last_message, status=exc.code, url=safe_url,
-                                    retryable=retryable) from exc
-                delay = _retry_after(exc.headers)
-                if delay is None:
-                    delay = _backoff(policy, attempt, rate)
-        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
-            reason = _scrub(str(getattr(exc, "reason", exc)), secrets)
-            last_message, last_status = f"Network error: {reason}", None
-            if attempt == attempts - 1:
-                raise HttpError(last_message, status=None, url=safe_url,
-                                retryable=retryable_call) from exc
-            delay = _backoff(policy, attempt, rate)
-        else:
-            # Some upstreams report a failure inside a 200 body (NCBI's XML <ERROR>, an HTML
-            # rate-limit page). The caller owns that predicate; the transport keeps the retry.
-            message = reject(data) if reject is not None else None
-            if message:
-                # The predicate reads the raw body, so its message can echo a credential we sent.
-                message = _scrub(message, secrets)
-            if not message:
-                return data, status
-            last_message, last_status = message, status
-            if attempt == attempts - 1:
-                raise HttpError(message, status=status, url=safe_url, retryable=retryable_call)
-            delay = _backoff(policy, attempt, rate)
-        remaining = policy.deadline - (time.monotonic() - start)
-        if delay >= remaining:
-            break
-        time.sleep(delay)
+                # Some upstreams report a failure inside a 200 body (NCBI's XML <ERROR>, an HTML
+                # rate-limit page). The caller owns that predicate; the transport keeps the retry.
+                message = reject(data) if reject is not None else None
+                if message:
+                    # The predicate reads the raw body, so its message can echo a credential we sent.
+                    message = _scrub(message, secrets)
+                if not message:
+                    return data, status
+                last_message, last_status = message, status
+                if attempt == attempts - 1:
+                    raise HttpError(message, status=status, url=safe_url, retryable=retryable_call)
+                delay = _backoff(policy, attempt, rate)
+            remaining = policy.deadline - (time.monotonic() - start)
+            if delay >= remaining:
+                break
+            time.sleep(delay)
 
-    raise HttpError(f"Retry budget exhausted: {last_message}", status=last_status,
-                    url=safe_url, retryable=retryable_call)
+        raise HttpError(f"Retry budget exhausted: {last_message}", status=last_status,
+                        url=safe_url, retryable=retryable_call)
+    finally:
+        _LOCAL.deadline_at = None
 
 
 def fetch(url, *, headers=None, timeout=None, retry=None, method="GET", body=None,

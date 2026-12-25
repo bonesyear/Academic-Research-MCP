@@ -8,6 +8,7 @@ and forwards calls without changing the backend implementations or credentials.
 import asyncio
 import copy
 import json
+import math
 import os
 import sys
 from collections import OrderedDict
@@ -69,9 +70,19 @@ def _default_config_path():
     return working if working.exists() else ROOT / "config" / "mcp.servers.template.json"
 
 
-CONFIG_PATH = Path(os.environ.get("ACADEMIC_MCP_CONFIG", str(_default_config_path())))
-STARTUP_TIMEOUT = float(os.environ.get("ACADEMIC_GATEWAY_STARTUP_TIMEOUT", "60"))
-CALL_TIMEOUT = float(os.environ.get("ACADEMIC_GATEWAY_CALL_TIMEOUT", "120"))
+def _positive_env_float(name, default):
+    """Read a positive finite float env var; blank or invalid values fall back to default."""
+    raw = (os.environ.get(name) or "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        return float(default)
+    return value if math.isfinite(value) and value > 0 else float(default)
+
+
+CONFIG_PATH = Path(os.environ.get("ACADEMIC_MCP_CONFIG") or _default_config_path())
+STARTUP_TIMEOUT = _positive_env_float("ACADEMIC_GATEWAY_STARTUP_TIMEOUT", 60)
+CALL_TIMEOUT = _positive_env_float("ACADEMIC_GATEWAY_CALL_TIMEOUT", 120)
 # Minimal plan_id execution guard (routing.3). Default 0 keeps existing explicit
 # tool calls backward compatible; the Qoder test registration sets it to 1.
 ROUTE_ENFORCE = os.environ.get("ACADEMIC_ROUTE_ENFORCE", "0") == "1"
@@ -367,7 +378,13 @@ class AcademicGateway:
         if not info["required"] or tool in info["anonymous_tools"]:
             return ()
         started = self.started_credentials.get(backend, frozenset())
-        return tuple(sorted(set(academic_credentials.resolve_env(backend)) - started))
+        # Only the backend's own declared credential names block on restart; a shared
+        # contact email also present in resolve_env must not stall tool calls here.
+        declared = set(info["env"])
+        return tuple(sorted(
+            n for n in (set(academic_credentials.resolve_env(backend)) - started)
+            if n in declared
+        ))
 
     def status(self) -> dict:
         credentials = self._credential_view()
@@ -593,11 +610,15 @@ def _credential_result(tool, backend, status, missing, backend_status) -> types.
 def load_backend_specs() -> dict[str, dict]:
     try:
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
+    except (OSError, ValueError) as exc:
         raise RuntimeError(
-            f"Backend configuration not found: {CONFIG_PATH}. Reinstall the package, or point "
-            "ACADEMIC_MCP_CONFIG at a config file that defines every backend."
+            f"Backend configuration unreadable or invalid at {CONFIG_PATH} ({type(exc).__name__}). "
+            "Reinstall the package, or point ACADEMIC_MCP_CONFIG at a valid config file."
         ) from exc
+    if not isinstance(config, dict) or not isinstance(config.get("mcpServers") or {}, dict):
+        raise RuntimeError(
+            f"Backend configuration at {CONFIG_PATH} must be a JSON object with an mcpServers object."
+        )
     servers = config.get("mcpServers") or {}
     specs = {}
     for name in BACKENDS:

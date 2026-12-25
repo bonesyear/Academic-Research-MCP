@@ -277,6 +277,7 @@ class PageContent(PageCase):
 
     def test_saving_all_but_pubmed_leaves_key_unset_and_never_pops(self):
         fields = {name: "v" for name in creds.writable_names() if name != "NCBI_API_KEY"}
+        fields[creds.CONTACT_EMAIL_ENV] = "person@example.org"
         status, _ = self.request("POST", "/", self.form(token=TOKEN, **fields))
         self.assertEqual(status, 200)
         self.assertNotIn("NCBI_API_KEY", creds.load())
