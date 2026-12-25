@@ -1,6 +1,48 @@
 # 版本变更记录
 
-已发布版本 `1.0.0`–`1.0.5.post1` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
+已发布版本 `1.0.0`–`1.1.0` 的完整发布说明与验证记录见 [GitHub Releases](https://github.com/bonesyear/Academic-Research-MCP/releases)。后续版本每次发版同步更新本文件，并在 GitHub Release 中沿用同一结构：先写用户关心的行为变化与分类变更，再给验证结果摘要，完整验证审计记录放入 Release 的 `<details>` 折叠块保留。
+
+## 1.1.0（2026-12-25）
+
+自 `1.0.5.post1` 以来的功能与修复版本：版本号 `1.1.0` 在提交 `b43a914` 升级，配置页加密导入导出与在线检查在提交 `fc636fa` 实现，全量审查修复经 PR #6（提交 `15e9c33`，合并提交 `3cff696`）合入；轻量 tag `v1.1.0` 指向包含本小节的 CHANGELOG 发版提交。完整发布说明、tag 提交哈希、canonical wheel sha256 与验证审计记录见 [GitHub Release v1.1.0](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.1.0)。**本小节提交时不含 PyPI 上传**：PyPI 发布需另行授权并由用户在本人终端通过 twine 上传；GitHub 连接器进程也需重启后才会加载新代码。
+
+### 行为变化与升级须知
+
+- **配置页表单保存校验收紧（与导入对齐）**：主凭据表单提交时若某字段含控制字符，或联系邮箱 `ACADEMIC_CONTACT_EMAIL` 缺少 `@` / 含内部空白，本次 POST **整批拒绝并返回 `400`**——不写入任何凭据、不回显输入值、不烧毁页面一次性 token（此前表单保存不做这两项校验而直接写库）。留空字段仍保持「不覆盖已存值」语义；保存成功仍烧 token 并关页。
+- **凭据导入立即写库，但需重启 MCP 连接器生效**：解密导入成功后非空字段直接合并写入本地 `credentials.json`（未包含或留空的字段保持原值），页面不关闭、一次性 token 不烧毁；重启连接器后才会注入网关与后端子进程。导出只提供 **6 位密码加密 `.json`**（不提供明文导出下载），导出与导入过程均不把密钥渲染进 HTML。
+- **共享联系邮箱下发范围扩大**：`resolve_env` 现在把已存 `ACADEMIC_CONTACT_EMAIL` 一并注入所有已知后端子进程（原先只注入各源 `any_of` 字段），Crossref polite pool、PubMed 联系参数与内部 Unpaywall 回退因此能拿到配置页邮箱；同时网关 `restart_required` 的 `stale` 判断收窄为各源自身声明的凭据名（`info["env"]`），仅新增/变更共享联系邮箱不会误阻塞 CORE 等未声明该邮箱字段的源。
+- **在线检查凭据优先级与 `used_overrides` 修正**：`check_credentials` 取值顺序为「表单新填非空值 > 凭据存储 > 进程环境变量（`os.environ`）」，与 `availability()` 的环境变量口径对齐；返回值 `used_overrides` 仅在确有非空合法覆盖值参与时为 `True`（原先为 `bool(overrides)`，全空白字典也会返回 `True`）。
+- **OpenAlex `per_page` / `page` 下限保护**：`search_works`、`search_authors`、`search_institutions`、`search_sources` 的 `per_page` 收敛到 `1..10`（`0` 或负数原先分别产生 `0` 条或负数切片，现统一收敛为 `1`），`search_works` 的 `page` 下限为 `1`。
+- **配置/超时环境变量容错**：`ACADEMIC_TIMEOUT`、`ACADEMIC_HTTP_DEADLINE`、`ACADEMIC_GATEWAY_CALL_TIMEOUT`、`ACADEMIC_GATEWAY_STARTUP_TIMEOUT`、`OPENALEX_TIMEOUT` 遇到空串、非数字、非正数、`NaN`/`Inf` 时回退默认值而不再导入期崩溃；`ACADEMIC_MCP_CONFIG=""` 回退默认配置路径；配置文件不可读、非 JSON 对象或 `mcpServers` 非字典时抛清晰 `RuntimeError`。
+- **既有基线不变**：56 个后端 handler / 58 个公开工具、`openaire_search` 键名、每日自动弹凭据配置页及关闭开关（`.setup_prompt_disabled` 与 `ACADEMIC_SETUP_PROMPT=0`）、PubMed 空 `NCBI_API_KEY` 豁免、一次性 token 规则、CSP/安全响应头与回环绑定均保持不变。
+
+### 新增
+
+- **凭据加密导出与解密导入（`.json`）**：新增「导入 / 导出凭据」卡片，位于主凭据表单之后、「每日自动弹页」之前，导出与导入按钮宽度统一 `15.5rem` 并优化了卡片行距（含 `.cred-form` 下边距）。导出密码须为恰好 6 位 ASCII 数字（两次输入需一致），采用 PBKDF2-SHA256（200,000 次迭代）派生 256 位密钥 + AES-256-GCM 加密并绑定附加认证数据；下载文件名为 `academic-research-credentials.json`，只写密文信封，明文内容不进入 HTML。导入仅接受该格式加密 `.json`：密码错误、密文被篡改、迭代次数越界（合法区间 100,000–1,000,000）、非本工具导出格式或解密后字段不合法时均返回 `400` 且**整批不写盘**（明文 `.json` 直接导入被拒绝）。`apply_import` 抽出共享 `clean_value` 校验供表单保存复用。
+- **「检查凭据（在线验证）」按钮与独立报告单**：检查按钮带 `formnovalidate`，不会触发 HTML5 required 拦截；检查后页面顶部显示独立视觉样式的报告区（深蓝标题栏 + 「只读结果 · 未写入存储」标识 + 4 格数字统计 + 汇总计数 + 琥珀色提示条 + 三列紧凑表格 `.rtable` + 实色状态胶囊 `.pill`，不复用表单 `.card`/`.row`/`.badge`），并提供指向 `#cred-form` 的「↓ 跳到下方凭据填写区继续填写 / 保存」锚点。问题源排序规则为 `invalid` → `missing_required` → `format_error` → `unverified` → `stored_only` → `missing_optional` → `ok` → `no_cred`（共 8 种状态，页面对应中文标签与固定说明文案）。
+- **在线检查实现（只读、防误判）**：`check_credentials(overrides=None, timeout=12.0, prober=None)` 用 `ThreadPoolExecutor(max_workers=8)` 并发探测，单源 future 超时上限 `timeout+4.0s`；默认单请求 `timeout` 为 `12.0` 秒（覆盖 CORE 首次 TLS 握手偏慢的情况）。探测 URL、鉴权头与方法与各业务适配器一致；本地先做格式检查（控制字符/内部空白 key、缺 `@` 或含空白邮箱判 `format_error`）。OpenAIRE 有值只标 `stored_only`（不兑换 token、不写 `openaire_token_cache.json`）；`401`/`403` 响应若属 HTML/Cloudflare WAF 拦截页或额度/账单不足文案改判 `unverified` 而非 `invalid`；网络超时、`429`、`5xx` 一律 `unverified`；NCBI/PubMed `200` 体内 `<error>` 且提及 api key 判 `invalid`；OpenCitations 无 token 可达标 `ok` 但文案注明不保证令牌单独鉴权。报告不回显密钥，也不输出上游原始报错 body（仅固定中文文案 + 状态码）。POST `check_credentials` 不消耗一次性 token、不写凭据文件、不接受 multipart/未知/重复字段。
+
+### 修复
+
+以下全量审查修复来自 PR #6（提交 `15e9c33`）：
+
+- **Python 3.10 / 3.11 下 PubMed 模块导入 `SyntaxError` 与 MLA 双句号**：`pubmed_mcp_server.py` 的 `_format_mla` 原 f-string 表达式内含反斜杠（Python 3.12+ 语法，而包声明 `requires-python = ">=3.10"`），在 3.10/3.11 直接语法错误；同处正则 `r"\\.\s*$"` 多转义导致标题末尾双句号。现改为先赋局部变量再拼接，并用正确正则 `r"\.\s*$"` 配合 `.strip()`，恢复单句号输出与 3.10/3.11 语法兼容（PR #6，提交 `15e9c33`）。
+- **联系邮箱未注入多数后端子进程**：修复配置页保存的 `ACADEMIC_CONTACT_EMAIL` 只到达 Unpaywall、Crossref polite pool 与 PubMed 联系邮箱断链的问题（PR #6，见「行为变化」对应条目）。
+- **HTTP 传输层并发线程安全**：`academic_http.py` 的 redirect deadline 与「本调用已发送密钥脱敏集合」由模块级全局改为 `threading.local()`，且 deadline 在 `_fetch` 的 `finally` 中清理；并发工具调用不再互相覆盖跳转超时或被对方 `begin_call()` 清空脱敏集合。保留 `_DEADLINE_AT` 模块变量兼容既有测试 mock。
+- **OpenAIRE / OpenCitations / OpenAlex 适配器边界**：OpenAIRE 上游返回 `expires_in: null`、非数字或非正值时回退默认 600 秒 TTL，不再中断换票；OpenCitations 规范化大小写 `DOI:` 前缀及 `http(s)://(dx.)doi.org/` URL 前缀；OpenAlex 分页下限与 `OPENALEX_TIMEOUT` 容错见上。
+- **配置页检查误判与超时调优（预合并提交 `fc636fa`）**：加固 WAF HTML 与配额/账单类 `401`/`403` 不误判 `invalid`；在线检查默认超时提至 `12.0s`（实测真实 CORE key 首次握手约 `9.14s` 可返回 `200`，原 `6.0s` 默认会误判为「暂时无法确认」）。
+
+### 发布验证摘要
+
+以下为打 tag 前在干净 `git archive` 与隔离环境实测的结果（完整明细见上方 GitHub Release 链接）：
+
+- **L1 离线全量测试（干净 `git archive` 双模式均 706/706）**：Python `3.12.13`、Windows x64、隔离 `HOME`/`USERPROFILE`、`ACADEMIC_SETUP_PROMPT=0` 并在解释器与测试子进程层拦截非回环 socket 连接下：① 干净 archive（无 `vendor/`）+ 外部 `mcp==1.30.0`（已断言 `mcp.__file__` 来自 site-packages）：**706 通过 / 0 失败 / 0 错误 / 0 跳过**（`16.92s`）；② 同一 archive 加入 `vendor/`（已断言 `mcp` 从 `vendor/mcp` 加载，版本 `1.28.0`）：**706 通过 / 0 失败 / 0 错误 / 0 跳过**（`16.87s`）。合并 PR #6 前也已在隔离 worktree 对 PR HEAD 跑过同双模式各 **706/706**。本机未跑 Python 3.10/3.11/3.14 完整测试套件（PR 自报的 3.11/3.14 通过数属于作者自报；706 项内含对全部 `servers/*.py` 的 `ast.parse(feature_version=(3, 10))` 语法解析断言）。
+- **L5 构建与包体检查**：干净 `git archive` 上 `pip wheel . --no-deps`（经 `tools/build_release.py`）构建产物为 **32 个条目**（25 个非 `dist-info` 文件、0 `vendor/`、不含 `CHANGELOG.md` / `README_PYPI.md` / `mcp.servers.json`），`scan_wheel` **0 凭据、0 非占位邮箱、0 禁入项、必需文件齐全**；`twine==7.0.0`（`readme-renderer==46.0`）`python -m twine check`：**PASSED**；`METADATA` `Version: 1.1.0`、`Requires-Python: >=3.10`、`License-Expression: Apache-2.0`，正文 `Description` LF 归一化后与 `README_PYPI.md` 完全一致（29,990 字符），25 个非 `dist-info` 文件 LF 归一化后与 git blob 完全一致（未声称原始 CRLF 字节相等）。因 zip 条目时间戳取 commit 时间，最终 `git archive <tag commit>` 重建 wheel 的字节 sha256 与大小记录于 GitHub Release 正文（本文件不内嵌自指哈希；代码与 README 不变，条目数与非 dist-info 内容不变）。
+- **受控文件 `scan_text`（仅对 git blob 扫描，86 个受控文件）**：合计 **77 处命中**，按 `(file, pattern_label)` 统计的 `Counter` 与 PR #6 合并提交 `3cff696` **完全一致**。相对 `b43a914` 的 66 处净增 11 处全部在 `tests/test_regressions.py`，已逐条核实为 6–15 字符的合成测试字面量；非 `tests/` 命中仅为既有 `CHANGELOG.md` 公开 wheel sha256 与 `docs/` 文件公开哈希/标识字符串的 `long hex secret` 规则命中。未对未跟踪文件（如本地 `config/mcp.servers.json`）做仓库扫描。
+- **隔离 wheel 安装冒烟（stdio MCP 实测）**：全新 Python `3.12.13` venv 安装上述 canonical wheel（外部 `mcp==1.30.0`），隔离 `HOME`/`USERPROFILE`、`ACADEMIC_SETUP_PROMPT=0` 下经 stdio JSON-RPC 握手与调用实测：`serverInfo.version="1.1.0"`、`tools/list` **58** 个公开工具、`academic_status` 返回 `tool_count=56` / `public_tool_count=58` / `backend_count=13` / **`ready_backend_count=13`**（`ready` 仅代表后端进程健康，不代表上游 API 连通），隔离 HOME 的 `.academic-research` 目录为空、未创建凭据文件，stderr **0 字节**（`scan_text` 0 命中），真实 `credentials.json` 前后 sha256 未变。
+- **真实凭据相关验证与未测边界（如实披露）**：预合并 `1.1.0` 代码（`fc636fa` 后、`b43a914` 前）曾用真实凭据库做只读 `check_credentials` 在线检查，实测计数 `ok=8`、`stored_only=1`（OpenAIRE 未兑换）、`no_cred=4`，`invalid` / `missing_required` / `format_error` / `unverified` 均为 `0`（消耗约 2–3 次 Serper/Tavily 基础搜索额度，真实凭据库与 OpenAIRE 缓存文件前后哈希未变）；PR #6 作者自报的 13 源真实凭据端到端工具调用（含 Crossref `mailto:` UA 与 `pubmed_fetch_fulltext`）**未经助手独立复跑**。**本版本未重跑 L2 全量真实上游分组测试（含「零凭据匿名测试组（故意不带 key）」）、L3 严格演练与 L4 宿主采纳**，未在 macOS/Linux 真机或物理第二台机器测试。GitHub `main` 合并提交 `3cff696` 的 CodeQL `Analyze (python)` 为 `completed/success`；tag 提交上的 CodeQL 核验结果记录在 Release 说明中。
+
+Compare: https://github.com/bonesyear/Academic-Research-MCP/compare/v1.0.5.post1...v1.1.0
 
 ## 1.0.5.post1（2026-12-24）
 
