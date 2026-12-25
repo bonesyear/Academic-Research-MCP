@@ -717,7 +717,7 @@ def _prompt_section(token, lang="zh"):
             + state + "</p>" + control
             + '<p class="note" style="margin-top:12px">'
             + _t(lang, "无浏览器环境可在连接器里设环境变量 ", "In headless setups set ")
-            + "<code>" + PROMPT_ENV + _t(lang, "=0</code> 关闭自动弹页。</p>", "=0</code> on the connector to disable the prompt.")
+            + "<code>" + PROMPT_ENV + _t(lang, "=0</code> 关闭自动弹页。", "=0</code> on the connector to disable the prompt.")
             + "</p></div></section>")
 
 
@@ -889,7 +889,7 @@ def _intro_page(token, lang="zh"):
   </div>
 
   <footer class="foot">
-    <p>{_t(lang, f'安全边界：本页仅在本机回环地址 127.0.0.1 提供，链接带一次性访问参数，不写入日志，浏览器与外部链接之间不带 Referer。',
+    <p>{_t(lang, '安全边界：本页仅在本机回环地址 127.0.0.1 提供，链接带一次性访问参数，不写入日志，浏览器与外部链接之间不带 Referer。',
         'Security boundary: served only on loopback 127.0.0.1; links carry a one-time token that is never logged, and browsers send no Referer to external links.')}</p>
     <p>{_t(lang, '若只想临时关闭提醒而不填任何凭据，进入下一步页面顶部也可设置「不再自动弹出」。',
         'To turn reminders off without entering credentials, use "Stop auto-popping" on the next page.')}</p>
