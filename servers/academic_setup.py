@@ -10,6 +10,7 @@ Run: python servers/academic_setup.py [--port N] [--no-browser]
 
 import argparse
 import html
+import json
 import os
 import secrets
 import socket
@@ -20,6 +21,8 @@ import time
 import urllib.parse
 import webbrowser
 from datetime import date
+from email.parser import BytesParser
+from email.policy import default as default_email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -48,20 +51,22 @@ _STYLE = """
 --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace}
 *{box-sizing:border-box}
 body{margin:0;padding:32px 20px 72px;background:var(--paper);color:var(--ink);
-font-family:var(--sans);line-height:1.6;-webkit-font-smoothing:antialiased}
+font-family:var(--sans);line-height:1.65;-webkit-font-smoothing:antialiased}
+header{margin-bottom:30px}
 .slip{max-width:52rem;margin:0 auto}
 .eyebrow{margin:0 0 10px;font-family:var(--mono);font-size:.75rem;letter-spacing:.06em;
 text-transform:uppercase;color:var(--ink-2)}
 h1{margin:0 0 12px;font-size:clamp(1.6rem,3.2vw,2.2rem);line-height:1.2}
 .lede{margin:0 0 18px;max-width:44rem;color:var(--ink-2)}
-.tally{margin:0 0 28px;padding:10px 0;border-top:1px solid var(--rule);
+.tally{margin:0 0 20px;padding:12px 0;border-top:1px solid var(--rule);
 border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:.8rem;color:var(--ink-2)}
 .tally b{color:var(--ink);font-weight:600}
-.block{margin:0 0 26px}
-.block__title{display:flex;align-items:baseline;gap:10px;margin:0 0 10px;font-size:1rem;font-weight:600}
+.back-link{margin:12px 0 0;font-size:.86rem;line-height:1.7}
+.block{margin:0 0 32px}
+.block__title{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:0 0 12px;font-size:1rem;font-weight:600}
 .block__title span{font-family:var(--mono);font-size:.75rem;font-weight:400;color:var(--ink-2)}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:6px;overflow:hidden}
-.card--pad{padding:18px 20px}
+.card--pad{padding:22px 24px}
 .row{display:grid;grid-template-columns:4px 1fr;border-top:1px solid var(--rule)}
 .row:first-child{border-top:0}
 .row__tab{background:var(--rule)}
@@ -83,11 +88,14 @@ border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:.8rem;colo
 .field input{width:100%;max-width:26rem;padding:8px 2px;font-family:var(--mono);font-size:.85rem;
 color:var(--ink);background:transparent;border:0;border-bottom:1.5px solid var(--rule);border-radius:0}
 .field input::placeholder{color:#7E96AB}
-.note{margin:8px 0 0;font-size:.8rem;color:var(--ink-2)}
+.note{margin:10px 0 0;font-size:.8rem;color:var(--ink-2);line-height:1.8}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:26px 0 6px}
+.cred-form{margin-bottom:36px}
 button{font:inherit;font-weight:600;padding:10px 22px;color:#fff;background:var(--ink);
 border:1px solid var(--ink);border-radius:4px;cursor:pointer}
 button:hover{background:#17395C}
+button.secondary{background:transparent;color:var(--ink)}
+button.secondary:hover{background:#E3ECF3}
 .actions p{margin:0;font-size:.8rem;color:var(--ink-2)}
 .notes{margin-top:32px;padding-top:20px;border-top:1px solid var(--rule);font-size:.85rem;color:var(--ink-2)}
 .notes h2{margin:0 0 6px;font-size:.9rem;color:var(--ink)}
@@ -96,7 +104,40 @@ code{font-family:var(--mono);font-size:.85em;background:#E3ECF3;padding:1px 4px;
 a{color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .done-list{margin:12px 0 0;padding-left:1.2em}
-@media (max-width:560px){body{padding:20px 14px 56px}.row__body{padding:12px 14px}.apply{margin-left:0}}
+.report{margin:0 0 34px;border:2px solid var(--ink);border-radius:6px;background:#E6EFF6;overflow:hidden}
+.report__head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px;
+padding:11px 18px;background:var(--ink);color:#fff}
+.report__title{margin:0;font-size:1rem;font-weight:700;color:#fff}
+.report__tag{font-family:var(--mono);font-size:.72rem;padding:1px 10px;border:1px solid #8FB3CC;
+border-radius:99px;color:#DCEAF5}
+.report__sum{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--rule);
+border-bottom:1px solid var(--rule)}
+.report__stat{background:#E6EFF6;padding:8px 14px;font-size:.76rem;color:var(--ink-2)}
+.report__stat b{display:block;font-family:var(--mono);font-size:1.25rem;line-height:1.3;color:var(--ink)}
+.report__stat--must b{color:var(--must)}
+.report__stat--warn b{color:var(--warn)}
+.report__sub{margin:0;padding:7px 14px;font-size:.78rem;color:var(--ink-2)}
+.report__note{margin:10px 12px;padding:9px 12px;background:#FFF8E6;border-left:4px solid var(--warn);
+font-size:.84rem;line-height:1.65}
+.rtable-wrap{background:#fff;border-top:1px solid var(--rule)}
+.rtable{width:100%;border-collapse:collapse;font-size:.83rem;line-height:1.5}
+.rtable th{text-align:left;font-weight:600;color:var(--ink-2);background:#F4F8FB;
+padding:6px 14px;border-bottom:1px solid var(--rule);font-size:.75rem}
+.rtable td{padding:7px 14px;border-bottom:1px solid #E5EDF3;vertical-align:top}
+.rtable tr:last-child td{border-bottom:0}
+.rtable tr:nth-child(even) td{background:#FAFCFE}
+.rtable .src{font-weight:600;white-space:nowrap}
+.rtable .apply{margin-left:12px;font-size:.78rem;white-space:nowrap}
+.pill{display:inline-block;font-size:.72rem;font-weight:600;line-height:1.6;padding:0 9px;
+border-radius:99px;color:#fff;white-space:nowrap}
+.pill--ok{background:var(--ok)}
+.pill--warn{background:var(--warn)}
+.pill--must{background:var(--must)}
+.pill--plain{background:#6A8399}
+.report__foot{padding:8px 14px;background:#E6EFF6;font-size:.82rem}
+@media (max-width:560px){body{padding:20px 14px 56px}.row__body{padding:12px 14px}.apply{margin-left:0}
+.report__sum{grid-template-columns:repeat(2,1fr)}.rtable th,.rtable td{padding:6px 8px}
+.rtable .src{white-space:normal}.rtable .apply{margin-left:0;display:block}}
 """
 
 
@@ -200,6 +241,40 @@ class SetupServer(ThreadingHTTPServer):
             ) from exc
 
 
+def _parse_multipart(content_type, body):
+    """Parse a small form-data upload into (params, files) with stdlib only (no cgi/JS).
+
+    Returns None on malformed MIME so the caller can answer a clean 400. Raw part bytes come
+    from get_payload(decode=True) so JSON UTF-8 and binary-like content survive untouched.
+    """
+    try:
+        head = ("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode("utf-8")
+        msg = BytesParser(policy=default_email_policy).parsebytes(head + body)
+    except Exception:
+        return None
+    if msg.defects or msg.get_content_type() != "multipart/form-data" or not msg.is_multipart():
+        return None
+    params, files = {}, {}
+    count = 0
+    try:
+        for part in msg.iter_parts():
+            count += 1
+            if count > 20 or part.is_multipart() or part.get_content_disposition() != "form-data":
+                return None
+            name = part.get_param("name", header="content-disposition")
+            if not isinstance(name, str) or not name:
+                return None
+            data = part.get_payload(decode=True) or b""
+            filename = part.get_param("filename", header="content-disposition")
+            if filename is not None:
+                files.setdefault(name, []).append(data)
+            else:
+                params.setdefault(name, []).append(data.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    return params, files
+
+
 class SetupHandler(BaseHTTPRequestHandler):
     server_version = "academic-setup"
     # StreamRequestHandler applies this as the connection socket timeout, bounding rfile.read.
@@ -209,10 +284,10 @@ class SetupHandler(BaseHTTPRequestHandler):
         # The request line carries the one-time token; never write it anywhere.
         pass
 
-    def _send(self, status, body):
+    def _send(self, status, body, content_type="text/html; charset=utf-8", extra_headers=()):
         raw = body.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         # The page links out to third-party apply pages while the URL holds the token.
         self.send_header("Referrer-Policy", "no-referrer")
@@ -221,6 +296,8 @@ class SetupHandler(BaseHTTPRequestHandler):
                          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
                          "frame-ancestors 'none'; base-uri 'none'")
         self.send_header("X-Frame-Options", "DENY")
+        for key, value in extra_headers:
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -262,8 +339,18 @@ class SetupHandler(BaseHTTPRequestHandler):
             if length <= 0 or length > MAX_BODY:
                 self._send(413, _page(_sheet("<h1>413</h1><p>请求体为空或过大。</p>")))
                 return
-            raw = self.rfile.read(length).decode("utf-8", errors="replace")
-            params = urllib.parse.parse_qs(raw, keep_blank_values=True)
+            body_bytes = self.rfile.read(length)
+            content_type = self.headers.get("Content-Type") or ""
+            files = {}
+            if content_type.split(";", 1)[0].strip().lower() == "multipart/form-data":
+                parsed_body = _parse_multipart(content_type, body_bytes)
+                if parsed_body is None:
+                    self._send(400, _page(_sheet("<h1>400</h1><p>上传请求格式不正确，未做任何更改。</p>")))
+                    return
+                params, files = parsed_body
+            else:
+                raw = body_bytes.decode("utf-8", errors="replace")
+                params = urllib.parse.parse_qs(raw, keep_blank_values=True)
             if not self._authorized(params):
                 self._send(403, _page(_sheet(
                     "<h1>403</h1><p>链接访问参数缺失或不符，或本页已关闭；请重新运行 setup 命令获取新链接。</p>")))
@@ -272,7 +359,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             action = (params.get("action") or [""])[0]
             if action in ("prompt_off", "prompt_on"):
                 # The switch action never carries credential fields and never burns the token.
-                if sorted(params) != ["action", "token"]:
+                if files or sorted(params) != ["action", "token"]:
                     self._send(400, _page(_sheet("<h1>400</h1><p>不支持的字段。</p>")))
                     return
                 try:
@@ -282,6 +369,103 @@ class SetupHandler(BaseHTTPRequestHandler):
                         "<h1>500</h1><p>开关标记写入失败，未做任何更改；本页仍有效，请重试。</p>")))
                     return
                 self._send(200, _form_page(self.server.token, notice))
+                return
+            if action == "export_credentials":
+                # Download-only encrypted export: never renders values into HTML and never burns the token.
+                if (files or sorted(params) != [
+                        "action", "export_password", "export_password_confirm", "token"]
+                        or any(len(values) != 1 for values in params.values())):
+                    self._send(400, _page(_sheet("<h1>400</h1><p>不支持的字段。</p>")))
+                    return
+                password = params["export_password"][0]
+                confirm = params["export_password_confirm"][0]
+                if password != confirm:
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>两次输入的密码不一致，未导出任何内容。</p>")))
+                    return
+                if not creds.valid_export_password(password):
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>导出密码必须是恰好 6 位数字（0-9），未导出任何内容。</p>")))
+                    return
+                payload = json.dumps(creds.encrypt_export(password), ensure_ascii=False, indent=2) + "\n"
+                self._send(
+                    200, payload, content_type="application/json; charset=utf-8",
+                    extra_headers=((
+                        "Content-Disposition",
+                        'attachment; filename="academic-research-credentials.json"',
+                    ),),
+                )
+                return
+            if action == "import_credentials":
+                if (sorted(params) != ["action", "import_password", "token"]
+                        or any(len(values) != 1 for values in params.values())
+                        or sorted(files) != ["import_file"]
+                        or len(files["import_file"]) != 1):
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>请选择一个 .json 凭据文件并输入对应的 6 位数字密码，不要附带其他字段。</p>")))
+                    return
+                password = params["import_password"][0]
+                file_bytes = files["import_file"][0]
+                if not file_bytes.strip():
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>未选择文件或所选文件为空，未写入任何凭据。</p>")))
+                    return
+                if not creds.valid_export_password(password):
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>导入密码必须是恰好 6 位数字（0-9），未写入任何凭据。</p>")))
+                    return
+                try:
+                    data = json.loads(file_bytes.decode("utf-8-sig"))
+                except (UnicodeDecodeError, ValueError):
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>导入失败：所选文件不是有效的 JSON，未写入任何凭据。</p>")))
+                    return
+                try:
+                    inner = creds.decrypt_export(data, password)
+                except ValueError:
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>解密失败：密码不正确、文件内容不完整/被篡改，"
+                        "或不是本页加密导出的 .json 文件；本次未写入任何凭据（密码与输入内容不在此显示）。</p>")))
+                    return
+                try:
+                    applied, changed = creds.apply_import(inner)
+                except ValueError:
+                    self._send(400, _page(_sheet(
+                        "<h1>400</h1><p>导入失败：解密后的内容含有不支持的字段名、值不是字符串、"
+                        "含控制字符、邮箱格式不正确或无有效凭据；本次未写入任何凭据（输入值不在此显示）。</p>")))
+                    return
+                except OSError:
+                    # Like form save: a failed write keeps the token valid and never burns cache.
+                    self._send(500, _page(_sheet(
+                        "<h1>500</h1><p>凭据写入失败，未保存任何内容；本页仍有效，请检查权限后重试。</p>")))
+                    return
+                notice = (
+                    f"已从文件导入并写入凭据存储：处理 {applied} 个非空字段，其中 {changed} 项写入了新值；"
+                    "未包含或留空的字段保持原值。本页未关闭，重启 MCP 连接器后新凭据生效。"
+                )
+                self._send(200, _form_page(self.server.token, notice))
+                return
+            if action == "check_credentials":
+                # Online check: reads store + non-empty form inputs in memory, never saves,
+                # never touches OpenAIRE cache and never burns the page token.
+                allowed = set(creds.writable_names()) | {"action", "token"}
+                if files or any(k not in allowed for k in params) or any(
+                        len(values) != 1 for values in params.values()):
+                    self._send(400, _page(_sheet("<h1>400</h1><p>不支持的字段或重复的表单字段，未执行检查。</p>")))
+                    return
+                submitted = {
+                    name: params[name][0].strip()
+                    for name in creds.writable_names()
+                    if params.get(name) and params[name][0].strip()
+                }
+                try:
+                    report = creds.check_credentials(overrides=submitted)
+                except Exception:
+                    self._send(500, _page(_sheet(
+                        "<h1>500</h1><p>在线检查未能完成，未写入任何凭据；本页仍有效，请稍后重试。</p>")))
+                    return
+                notice = "已完成在线检查：结果按「无效 / 缺失 / 无法确认」优先排列在下方，未写入任何凭据。"
+                self._send(200, _form_page(self.server.token, notice, check_report=report))
                 return
             allowed = set(creds.writable_names())
             unknown = sorted(k for k in params if k not in allowed and k != "token")
@@ -404,11 +588,12 @@ def _prompt_section(token):
         control = ('<form method="post" action="/">'
                    '<input type="hidden" name="token" value="' + _esc(token) + '">'
                    '<input type="hidden" name="action" value="' + action + '">'
-                   '<div class="actions"><button type="submit">' + label + "</button></div></form>")
+                   '<div class="actions" style="margin:0 0 12px"><button type="submit">'
+                   + label + "</button></div></form>")
     return ('<section class="block"><h2 class="block__title">每日自动弹页'
-            "<span>只控制提醒，不影响凭据</span></h2><div class=\"card card--pad\"><p>" + state
-            + "</p>" + control
-            + '<p class="note">无浏览器环境可在连接器里设环境变量 <code>' + PROMPT_ENV
+            "<span>只控制提醒，不影响凭据</span></h2><div class=\"card card--pad\"><p style=\"margin:0 0 14px\">"
+            + state + "</p>" + control
+            + '<p class="note" style="margin-top:12px">无浏览器环境可在连接器里设环境变量 <code>' + PROMPT_ENV
             + "=0</code> 关闭自动弹页。</p></div></section>")
 
 
@@ -577,7 +762,95 @@ def _intro_page(token):
     return _page(body, title="academic-research 使用说明", extra_style=_INTRO_STYLE)
 
 
-def _form_page(token, notice=""):
+def _transfer_section(token):
+    hidden_token = '<input type="hidden" name="token" value="' + _esc(token) + '">'
+    pw_attrs = ('type="password" inputmode="numeric" pattern="[0-9]{6}" minlength="6" '
+                'maxlength="6" autocomplete="off" required')
+    btn_style = 'style="width:15.5rem;max-width:100%"'
+    return (
+        '<section class="block"><h2 class="block__title">导入 / 导出凭据'
+        "<span>6 位密码加密备份 · 不在网页显示已存值 · 操作后本页保持打开</span></h2>"
+        '<div class="card card--pad">'
+        '<form method="post" action="/">' + hidden_token
+        + '<input type="hidden" name="action" value="export_credentials">'
+        f'<label class="field"><span class="field__name">设置 6 位数字导出密码</span>'
+        f'<input name="export_password" {pw_attrs} placeholder="6 位数字（0-9）"></label>'
+        f'<label class="field" style="margin-top:12px"><span class="field__name">再次输入确认</span>'
+        f'<input name="export_password_confirm" {pw_attrs} placeholder="再输一次确认"></label>'
+        '<div class="actions" style="margin:16px 0 6px">'
+        f'<button type="submit" {btn_style}>加密导出凭据（.json）</button>'
+        "<p>导出非空凭据字段，加密后仍是 .json 文件。</p></div></form>"
+        '<p class="note" style="margin:8px 0 24px;padding-bottom:22px;border-bottom:1px solid var(--rule)">'
+        "加密方式：PBKDF2-SHA256（20 万次迭代）派生密钥 + AES-256-GCM 认证加密，"
+        "<strong>导出文件中不含明文密钥</strong>，忘记密码无法找回。6 位数字密码只有 100 万种组合，"
+        "请务必把密码和导出文件分开保管，迁移完成后及时删除下载文件。密码与导出内容均不会在网页回显。</p>"
+        '<form method="post" action="/" enctype="multipart/form-data">' + hidden_token
+        + '<input type="hidden" name="action" value="import_credentials">'
+        '<label class="field"><span class="field__name">选择本页加密导出的 .json 文件</span>'
+        '<input type="file" name="import_file" accept=".json,application/json" required></label>'
+        f'<label class="field" style="margin-top:12px"><span class="field__name">输入导出时的 6 位数字密码</span>'
+        f'<input name="import_password" {pw_attrs} placeholder="6 位数字密码"></label>'
+        f'<div class="actions" style="margin:16px 0 6px"><button type="submit" {btn_style}>解密并导入（.json）</button>'
+        "<p>密码正确才解密并合并：未列出的字段保持原值。</p></div></form>"
+        '<p class="note" style="margin-top:10px">密码错误、文件被篡改或未加密文件都会整批拒绝、不写入任何内容；解密后还会再次整体校验字段名与格式，'
+        "不会写一半；若 OpenAIRE token 变更会自动清理旧轮换缓存。导入成功后凭据已写入存储，"
+        "<strong>重启 MCP 连接器即生效</strong>；导入与导出均不会烧毁本次页面链接。</p>"
+        "</div></section>"
+    )
+
+
+def _check_section(report):
+    counts = report["counts"]
+    secondary = (
+        "验证通过 " + str(counts["ok"]) + " · 已填写未在线验证 " + str(counts["stored_only"])
+        + " · 可选未填 " + str(counts["missing_optional"]) + " · 无需凭据 " + str(counts["no_cred"])
+    )
+    note_parts = [
+        "仅对有效凭据做最小请求验证：Serper 与 Tavily 各消耗约 1 次基础搜索额度；网络超时或源站限流（HTTP 429/5xx）会标为「暂时无法确认」，不会误判为 key 无效。"
+    ]
+    if report["used_overrides"]:
+        note_parts.append("本次检查包含了表单里新填写但未保存的值；检查通过也不会自动写入，确认后仍需点「保存并关闭」。")
+    else:
+        note_parts.append("本次检查基于已保存的凭据。")
+    rows_html = []
+    for row in report["rows"]:
+        apply = (
+            '<a class="apply" href="' + _esc(row["apply_url"]) + '" target="_blank" '
+            'rel="noopener noreferrer">申请入口 ↗</a>'
+        ) if row["apply_url"] else ""
+        rows_html.append(
+            '<tr><td class="src">' + _esc(row["label"]) + '</td><td><span class="pill pill--'
+            + _esc(row["tone"]) + '">' + _esc(row["status_text"])
+            + "</span></td><td>" + _esc(row["detail"]) + apply + "</td></tr>"
+        )
+    stats = (
+        '<div class="report__sum">'
+        '<div class="report__stat report__stat--must">源站判定无效<b>' + str(counts["invalid"]) + "</b></div>"
+        '<div class="report__stat report__stat--must">必需凭据缺失<b>' + str(counts["missing_required"]) + "</b></div>"
+        '<div class="report__stat report__stat--must">格式错误<b>' + str(counts["format_error"]) + "</b></div>"
+        '<div class="report__stat report__stat--warn">暂时无法确认<b>' + str(counts["unverified"]) + "</b></div>"
+        "</div>"
+    )
+    return (
+        '<section id="check-results"><div class="report">'
+        '<div class="report__head"><h2 class="report__title">在线检查报告</h2>'
+        '<span class="report__tag">只读结果 · 未写入存储</span></div>'
+        + stats +
+        '<p class="report__sub">' + _esc(secondary) + "</p>"
+        '<div class="report__note"><strong>仍可继续填写 token / key：</strong>'
+        "每次检查后输入框会清空、不回显密钥；请到下方「凭据设置」输入框重新填入，"
+        '再点「保存并关闭」才会写入（点「检查」只验证、不保存）。</div>'
+        '<div class="rtable-wrap"><table class="rtable">'
+        "<thead><tr><th>源</th><th>检查结果</th><th>说明（问题源排在最前，密钥不回显）</th></tr></thead>"
+        "<tbody>" + "".join(rows_html) + "</tbody></table></div>"
+        '<div class="report__foot"><a href="#cred-form"><strong>↓ 跳到下方凭据填写区继续填写 / 保存</strong></a>'
+        '<p style="margin:4px 0 0;font-size:.76rem;color:var(--ink-2)">'
+        + _esc("".join(note_parts)) + "</p></div>"
+        "</div></section>"
+    )
+
+
+def _form_page(token, notice="", check_report=None):
     states = creds.availability({name: name for name in creds.SOURCES})
     groups = {"must": [], "opt": [], "free": [], "pubmed": []}
     for name in creds.SOURCES:
@@ -611,11 +884,11 @@ def _form_page(token, notice=""):
         "与安装目录分离。留空的字段保持原值不变。保存后<strong>重启 MCP 连接器</strong>才生效。</p>"
         '<p class="tally">已配置 <b>' + f"{ready}/{len(counted)}" + "</b> · 必需 <b>"
         + f"{must_ready}/{len(must)}" + "</b> · 可选 <b>" + f"{opt_ready}/{len(opt)}"
-        + '</b></p><p class="note" style="margin-top:10px"><a href="/?token='
+        + '</b></p><p class="note back-link"><a href="/?token='
         + _esc(token) + '">← 返回网关介绍与架构说明</a></p></header>'
         + ('<p class="tally">' + _esc(notice) + "</p>" if notice else "")
-        + _prompt_section(token)
-        + '<form method="post" action="/">'
+        + (_check_section(check_report) if check_report is not None else "")
+        + '<form method="post" action="/" id="cred-form" class="cred-form">'
         '<input type="hidden" name="token" value="' + _esc(token) + '">'
         '<section class="block"><h2 class="block__title">Contact email<span>可选</span></h2>'
         '<div class="card card--pad"><label class="field"><span class="field__name">'
@@ -630,8 +903,12 @@ def _form_page(token, notice=""):
         + section("无需凭据", "匿名即可用", groups["free"])
         + section("PubMed 可选 key", "放在最后 · 不填不影响检索，也不触发每日弹页", groups["pubmed"])
         + '<div class="actions"><button type="submit">保存并关闭</button>'
-        "<p>提交后本页面自动关闭，本次页面链接失效；刚保存的 API key 和 token 不受影响。</p></div></form>"
-        '<section class="notes"><h2>这个 email 会发给谁</h2>'
+        '<button type="submit" class="secondary" formnovalidate name="action" value="check_credentials">检查凭据（在线验证）</button>'
+        "<p>提交后本页面自动关闭，本次页面链接失效；刚保存的 API key 和 token 不受影响。"
+        "点「检查」则验证已保存及本次新填的 key/token 哪些缺失或无效，不写盘、不关页。</p></div></form>"
+        + _transfer_section(token)
+        + _prompt_section(token)
+        + '<section class="notes"><h2>这个 email 会发给谁</h2>'
         "<p>它会写入以下主机请求的 User-Agent（<code>AcademicResearchMCP/1.0 (mailto:…)</code>）："
         + _esc(", ".join(creds.EMAIL_UA_HOSTS)) + "。其中 "
         + _esc(", ".join(creds.EMAIL_PARAM_HOSTS))

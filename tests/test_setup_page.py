@@ -5,6 +5,7 @@ academic_credentials seam in tests/test_credentials.py; the page is a thin shell
 Run: python -m unittest tests.test_setup_page -v   (vendored CPython 3.12)
 """
 import http.client
+import json
 import socket
 import tempfile
 import threading
@@ -14,7 +15,9 @@ from pathlib import Path
 from unittest import mock
 
 import academic_credentials as creds
+import academic_http  # noqa: F401  (import SSL context setup before tests clear os.environ)
 import academic_setup as setup
+from academic_http import HttpError
 
 TOKEN = "tok-123"
 
@@ -470,6 +473,459 @@ class IntroPage(PageCase):
             self.assertNotIn('href="http', page)
         finally:
             conn.close()
+
+
+class ImportExportPage(PageCase):
+    BOUNDARY = "----AcadSetupTestBoundary42"
+    PW = "482917"
+
+    def raw_post(self, body, content_type):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/", body=body, headers={"Content-Type": content_type})
+            response = conn.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            conn.close()
+
+    def multipart(self, fields, files):
+        chunks = []
+        for name, value in fields.items():
+            chunks.append(
+                (f"--{self.BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                 f"{value}\r\n").encode("utf-8")
+            )
+        for name, filename, content in files:
+            chunks.append(
+                (f"--{self.BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; "
+                 f"filename=\"{filename}\"\r\nContent-Type: application/json\r\n\r\n").encode("utf-8")
+                + content + b"\r\n"
+            )
+        chunks.append(f"--{self.BOUNDARY}--\r\n".encode("ascii"))
+        return b"".join(chunks), f"multipart/form-data; boundary={self.BOUNDARY}"
+
+    def export(self, password=PW, confirm=PW, extra_fields=None, token=TOKEN):
+        fields = {"token": token, "action": "export_credentials"}
+        if password is not None:
+            fields["export_password"] = password
+        if confirm is not None:
+            fields["export_password_confirm"] = confirm
+        fields.update(extra_fields or {})
+        return self.raw_post(self.form(**fields), "application/x-www-form-urlencoded")
+
+    def import_file(self, content, password=PW, filename="creds.json", extra_files=None, fields=None):
+        form_fields = {"token": TOKEN, "action": "import_credentials"}
+        if password is not None:
+            form_fields["import_password"] = password
+        form_fields.update(fields or {})
+        files = [("import_file", filename, content)]
+        files.extend(extra_files or [])
+        body, ctype = self.multipart(form_fields, files)
+        return self.raw_post(body, ctype)
+
+    def test_form_page_offers_encrypted_export_and_password_import_without_echo(self):
+        stored_val = "stored-super-secret"
+        creds.save({"CORE_API_KEY": stored_val})
+        status, page = self.request("GET", self.form_url())
+        self.assertEqual(status, 200)
+        self.assertIn("加密导出凭据（.json）", page)
+        self.assertIn('type="file" name="import_file"', page)
+        self.assertIn('name="export_password"', page)
+        self.assertIn('name="export_password_confirm"', page)
+        self.assertIn('name="import_password"', page)
+        self.assertIn('enctype="multipart/form-data"', page)
+        self.assertIn("PBKDF2-SHA256", page)
+        self.assertIn("AES-256-GCM", page)
+        self.assertNotIn("未加密明文密钥", page)
+        self.assertNotIn(stored_val, page)
+        self.assertNotIn("<script", page)
+        # Layout contract: credentials form first, then import/export card, then daily-prompt card.
+        self.assertLess(page.index("保存并关闭</button>"), page.index("导入 / 导出凭据"))
+        self.assertLess(page.index("导入 / 导出凭据"), page.index('block__title">每日自动弹页'))
+        self.assertLess(page.index("Contact email<span>"), page.index("导入 / 导出凭据"))
+        # Both transfer buttons share identical fixed-width styling for equal rendered lengths.
+        btn_style = 'style="width:15.5rem;max-width:100%"'
+        self.assertEqual(page.count(btn_style), 2)
+        self.assertIn(f"<button type=\"submit\" {btn_style}>加密导出凭据（.json）</button>", page)
+        self.assertIn(f"<button type=\"submit\" {btn_style}>解密并导入（.json）</button>", page)
+
+    def test_encrypted_export_contains_no_plaintext_and_keeps_page_open(self):
+        core_val, email_val, legacy_val = "core-exp-secret", "me@example.org", "not-canonical@example.org"
+        creds.save({
+            "CORE_API_KEY": core_val,
+            "ACADEMIC_CONTACT_EMAIL": email_val,
+            "UNPAYWALL_EMAIL": legacy_val,
+            "SERPER_API_KEY": "",
+        })
+        status, headers, body = self.export()
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "application/json; charset=utf-8")
+        self.assertEqual(headers.get("Content-Disposition"),
+                         'attachment; filename="academic-research-credentials.json"')
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertIn("default-src 'none'", headers.get("Content-Security-Policy") or "")
+        self.assertEqual(int(headers.get("Content-Length", "-1")), len(body))
+        self.assertNotIn(core_val.encode(), body)
+        self.assertNotIn(email_val.encode(), body)
+        envelope = json.loads(body.decode("utf-8"))
+        self.assertEqual(envelope["format"], creds.EXPORT_FORMAT)
+        self.assertEqual(creds.decrypt_export(envelope, self.PW), {
+            "CORE_API_KEY": core_val,
+            "ACADEMIC_CONTACT_EMAIL": email_val,
+        })
+        self.assertNotIn(core_val, self.request("GET", self.form_url())[1])
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+        # A subsequent normal save still burns the token and closes the server.
+        self.assertEqual(
+            self.request("POST", "/", self.form(token=TOKEN, CORE_API_KEY="next"))[0], 200)
+        self.thread.join(timeout=5)
+        self.assertFalse(self.thread.is_alive())
+
+    def test_export_rejects_bad_password_mismatch_missing_and_extra_fields(self):
+        val = "keep-core"
+        creds.save({"CORE_API_KEY": val})
+        self.assertEqual(self.export(token="wrong")[0], 403)
+        self.assertEqual(self.export(password="123456", confirm="123457")[0], 400)
+        for bad in ("12345", "1234567", "abcdef", "１２３４５６", ""):
+            self.assertEqual(self.export(password=bad, confirm=bad)[0], 400, repr(bad))
+        self.assertEqual(self.export(password=None)[0], 400)
+        self.assertEqual(self.export(confirm=None)[0], 400)
+        over_val = "overwrite"
+        self.assertEqual(self.export(extra_fields={"CORE_API_KEY": over_val})[0], 400)
+        self.assertEqual(creds.load(), {"CORE_API_KEY": val})
+        self.assertTrue(self.thread.is_alive())
+        self.assertEqual(self.server.token, TOKEN)
+
+    def test_multipart_import_with_password_merges_keeps_token_and_never_echoes(self):
+        old_core, keep_serper, new_core = "old-core", "keep-serper", "new-core"
+        tav_val = "imported-tavily-secret-9f8e7d"
+        creds.save({"CORE_API_KEY": old_core, "SERPER_API_KEY": keep_serper})
+        # Produce an encrypted export from a donor store, then restore target store.
+        creds.save({"TAVILY_API_KEY": tav_val, "CORE_API_KEY": new_core})
+        content = self.export()[2]
+        creds.save({"CORE_API_KEY": old_core, "SERPER_API_KEY": keep_serper})
+        status, headers, body = self.import_file(content, password=self.PW)
+        page = body.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        self.assertIn("default-src 'none'", headers.get("Content-Security-Policy") or "")
+        self.assertIn("处理 2 个非空字段", page)
+        self.assertNotIn(tav_val, page)
+        self.assertNotIn(new_core, page)
+        self.assertNotIn(self.PW, page)
+        self.assertEqual(creds.load(), {
+            "CORE_API_KEY": new_core,
+            "SERPER_API_KEY": keep_serper,
+            "TAVILY_API_KEY": tav_val,
+        })
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+        self.assertEqual(self.request("GET", self.form_url())[0], 200)
+
+    def test_wrong_password_tamper_and_plaintext_import_rejected_without_writing(self):
+        orig_val = "target-original"
+        creds.save({"CORE_API_KEY": orig_val})
+        target_before = creds.load()
+        donor_val = "donor-secret-core-value"
+        creds.save({"CORE_API_KEY": donor_val})
+        content = self.export()[2]
+        creds.save(target_before)
+
+        status, _, body = self.import_file(content, password="719203")
+        page = body.decode("utf-8")
+        self.assertEqual(status, 400)
+        self.assertIn("密码不正确", page)
+        self.assertNotIn("719203", page)
+        self.assertNotIn(donor_val, page)
+        self.assertEqual(creds.load(), target_before)
+
+        # Plaintext legacy JSON / unencrypted store file is no longer accepted.
+        plain = json.dumps({"CORE_API_KEY": donor_val}).encode("utf-8")
+        self.assertEqual(self.import_file(plain, password=self.PW)[0], 400)
+        # Tampered ciphertext byte rejected by GCM tag
+        env = json.loads(content.decode("utf-8"))
+        import base64
+        ct = bytearray(base64.b64decode(env["ciphertext"]))
+        ct[-1] ^= 1
+        env["ciphertext"] = base64.b64encode(bytes(ct)).decode("ascii")
+        self.assertEqual(self.import_file(json.dumps(env).encode(), password=self.PW)[0], 400)
+        # Invalid import password format also 400
+        for bad_pw in ("12345", "1234567", "abcdef", "１２３４５６", None):
+            self.assertEqual(self.import_file(content, password=bad_pw)[0], 400)
+        self.assertEqual(creds.load(), target_before)
+        self.assertTrue(self.thread.is_alive())
+        self.assertEqual(self.server.token, TOKEN)
+        # Correct password still works after failed attempts.
+        self.assertEqual(self.import_file(content, password=self.PW)[0], 200)
+        self.assertEqual(creds.load(), {"CORE_API_KEY": donor_val})
+
+    def test_export_file_round_trips_through_multipart_import(self):
+        payload = {name: f"k-{i}" for i, name in enumerate(creds.writable_names())}
+        payload[creds.CONTACT_EMAIL_ENV] = "a@example.org"
+        creds.save(payload)
+        exported_body = self.export()[2]
+        creds.save({})
+        status, _, body = self.import_file(
+            exported_body, password=self.PW, filename="academic-research-credentials.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(creds.load(), payload)
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+
+    def test_import_rejects_bad_json_empty_file_and_extra_or_missing_fields(self):
+        val = "unchanged"
+        creds.save({"CORE_API_KEY": val})
+        self.assertEqual(self.import_file(b"{not valid json")[0], 400)
+        self.assertEqual(self.import_file(b"   ")[0], 400)
+        status, _, body = self.import_file(b"")
+        self.assertEqual(status, 400)
+        self.assertIn("文件为空", body.decode("utf-8"))
+        # No file part at all
+        body_bytes, ctype = self.multipart(
+            {"token": TOKEN, "action": "import_credentials", "import_password": self.PW}, [])
+        self.assertEqual(self.raw_post(body_bytes, ctype)[0], 400)
+        # Extra unexpected form field alongside action/token/password
+        self.assertEqual(self.import_file(
+            b'{"CORE_API_KEY":"x"}', fields={"extra": "1"})[0], 400)
+        # Duplicate file part
+        self.assertEqual(self.import_file(
+            b'{"CORE_API_KEY":"x"}',
+            extra_files=[("import_file", "second.json", b'{"CORE_API_KEY":"y"}')])[0], 400)
+        # Uploading a file to export action must not export or write anything
+        body_bytes, ctype = self.multipart(
+            {"token": TOKEN, "action": "export_credentials",
+             "export_password": self.PW, "export_password_confirm": self.PW},
+            [("import_file", "x.json", b'{"CORE_API_KEY":"evil"}')])
+        self.assertEqual(self.raw_post(body_bytes, ctype)[0], 400)
+        self.assertEqual(creds.load(), {"CORE_API_KEY": val})
+        self.assertTrue(self.thread.is_alive())
+        self.assertEqual(self.server.token, TOKEN)
+
+    def test_import_validation_failure_never_echoes_value_or_unknown_key(self):
+        donor_val = "donor-key-1"
+        creds.save({"CORE_API_KEY": donor_val})
+        # Build a valid-GCM envelope whose decrypted inner dict is invalid on apply_import.
+        pw = self.PW
+        salt, nonce = b"s" * 16, b"n" * 12
+        import base64
+        import hashlib
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        key = hashlib.pbkdf2_hmac("sha256", pw.encode("ascii"), salt, creds.KDF_ITERATIONS, dklen=32)
+        tavily_val = "super-secret-value-that-must-not-leak"
+        inner = json.dumps({"EVIL_UNKNOWN_FIELD": "x", "TAVILY_API_KEY": tavily_val}).encode()
+        ct = AESGCM(key).encrypt(nonce, inner, creds._AAD)
+        envelope = {
+            "format": creds.EXPORT_FORMAT, "version": 1, "kdf": "PBKDF2-HMAC-SHA256",
+            "iterations": creds.KDF_ITERATIONS,
+            "salt": base64.b64encode(salt).decode(),
+            "cipher": "AES-256-GCM",
+            "nonce": base64.b64encode(nonce).decode(),
+            "ciphertext": base64.b64encode(ct).decode(),
+        }
+        content = json.dumps(envelope).encode()
+        status, _, body = self.import_file(content, password=pw)
+        page = body.decode("utf-8")
+        self.assertEqual(status, 400)
+        self.assertNotIn(tavily_val, page)
+        self.assertNotIn("EVIL_UNKNOWN_FIELD", page)
+        self.assertEqual(creds.load(), {"CORE_API_KEY": donor_val})
+
+    def test_multipart_import_requires_token_and_malformed_mime_is_clean_400(self):
+        content = b'{"CORE_API_KEY":"nope"}'
+        body_bytes, ctype = self.multipart(
+            {"token": "wrong", "action": "import_credentials", "import_password": self.PW},
+            [("import_file", "a.json", content)])
+        self.assertEqual(self.raw_post(body_bytes, ctype)[0], 403)
+        self.assertEqual(creds.load(), {})
+        bad_body, bad_ctype = self.multipart(
+            {"token": TOKEN, "action": "import_credentials", "import_password": self.PW},
+            [("import_file", "a.json", content)])
+        status, _, _ = self.raw_post(bad_body[:20], bad_ctype)
+        self.assertIn(status, (400, 403))
+        self.assertEqual(creds.load(), {})
+        self.assertEqual(self.request("GET", self.form_url())[0], 200)
+
+    def test_failed_store_write_on_import_returns_500_keeps_token_and_retry_works(self):
+        cache = creds.STORE_DIR / "openaire_token_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text('{"refresh_token": "rotated"}', encoding="utf-8")
+        new_rt = "brand-new-rt"
+        creds.save({"OPENAIRE_REFRESH_TOKEN": new_rt})
+        payload = self.export()[2]
+        creds.save({})
+        cache.write_text('{"refresh_token": "rotated"}', encoding="utf-8")
+        with mock.patch.object(creds, "save", side_effect=OSError("disk full")):
+            status, _, body = self.import_file(payload)
+        page = body.decode("utf-8")
+        self.assertEqual(status, 500)
+        self.assertNotIn("disk full", page)
+        self.assertNotIn(new_rt, page)
+        self.assertTrue(cache.exists())
+        self.assertEqual(creds.load(), {})
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+        # Token survived: retrying after disk recovers succeeds.
+        self.assertEqual(self.import_file(payload)[0], 200)
+        self.assertEqual(creds.load()["OPENAIRE_REFRESH_TOKEN"], new_rt)
+        self.assertFalse(cache.exists())
+
+
+class CheckCredentialsPage(PageCase):
+    def post_check(self, fields=None, token=TOKEN):
+        data = {"token": token, "action": "check_credentials"}
+        data.update(fields or {})
+        return self.request("POST", "/", self.form(**data))
+
+    def test_form_offers_check_button_without_script_or_echo(self):
+        stored_val = "stored-core-do-not-show"
+        creds.save({"CORE_API_KEY": stored_val})
+        status, page = self.request("GET", self.form_url())
+        self.assertEqual(status, 200)
+        self.assertIn('name="action" value="check_credentials"', page)
+        self.assertIn("检查凭据（在线验证）", page)
+        self.assertIn("保存并关闭</button>", page)
+        self.assertNotIn(stored_val, page)
+        self.assertNotIn("<script", page)
+        # Results appear only after a check, above the credential form.
+        self.assertNotIn('id="check-results"', page)
+
+    def test_check_report_uses_distinct_report_markup_not_form_cards(self):
+        report = {
+            "counts": {k: 0 for k in (
+                "invalid", "missing_required", "format_error", "unverified",
+                "ok", "stored_only", "missing_optional", "no_cred")},
+            "rows": [{
+                "backend": b, "label": "CORE" if b == "core" else "arXiv",
+                "state": "ok", "tone": "ok", "status_text": "验证通过",
+                "detail": "在线验证通过", "apply_url": "https://core.ac.uk/",
+            } for b in ("core", "arxiv")],
+            "used_overrides": False,
+        }
+        page = setup._form_page(TOKEN, check_report=report)
+        check_html = page[page.index('id="check-results"'):page.index('class="cred-form"')]
+        self.assertIn('class="report"', check_html)
+        self.assertIn('class="rtable"', check_html)
+        self.assertIn("只读结果 · 未写入存储", check_html)
+        self.assertNotIn('class="card', check_html)
+        self.assertNotIn('class="row ', check_html)
+        self.assertNotIn('badge--', check_html)
+        self.assertEqual(check_html.count("<tr><td"), 2)
+
+    def test_check_uses_unsaved_form_values_without_saving_echo_or_burning_token(self):
+
+        stored_core, typed_core, serper_val = (
+            "stored-core-value-1", "typed-core-value-2", "stored-serper-value-1")
+        creds.save({"CORE_API_KEY": stored_core, "SERPER_API_KEY": serper_val})
+        seen = []
+
+        def fake_probe(backend, value, timeout):
+            seen.append((backend, value))
+            if backend == "core":
+                if value == typed_core:
+                    return b"{}"
+                raise HttpError("should not check stored core when overridden", status=401)
+            raise HttpError("HTTP 401: unauthorized", status=401)
+
+        with mock.patch.object(creds, "_live_probe", side_effect=fake_probe):
+            status, page = self.post_check({"CORE_API_KEY": f"  {typed_core}  "})
+        self.assertEqual(status, 200)
+        self.assertIn('id="check-results"', page)
+        check_html = page[page.index('id="check-results"'):page.index('class="cred-form"')]
+        self.assertIn("CORE", check_html)
+        self.assertIn("验证通过", check_html)
+        self.assertIn("Serper", check_html)
+        self.assertIn("无效（源站拒绝）", check_html)
+        self.assertIn("表单里新填写但未保存的值", check_html)
+        # Neither old nor new secret appears anywhere in the response HTML.
+        self.assertNotIn(stored_core, page)
+        self.assertNotIn(typed_core, page)
+        self.assertNotIn(serper_val, page)
+        # Store on disk was not overwritten by the check; token stays alive.
+        self.assertEqual(creds.load(), {"CORE_API_KEY": stored_core, "SERPER_API_KEY": serper_val})
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
+        core_seen = [val for backend, val in seen if backend == "core"]
+        self.assertEqual(core_seen, [typed_core])
+
+    def test_check_orders_invalid_missing_unverified_before_optional_and_ok(self):
+
+        core_val, oa_val, s2_val = "core-bad-401", "oa-timeout-val", "s2-good-val"
+        creds.save({"CORE_API_KEY": core_val, "OPENALEX_API_KEY": oa_val,
+                    "SEMANTIC_SCHOLAR_API_KEY": s2_val})
+
+        def fake_probe(backend, value, timeout):
+            if backend == "core":
+                raise HttpError("HTTP 401", status=401)
+            if backend == "openalex":
+                raise HttpError("connection timed out", status=None)
+            return b"{}"
+
+        with mock.patch.object(creds, "_live_probe", side_effect=fake_probe):
+            status, page = self.post_check()
+        self.assertEqual(status, 200)
+        block = page[page.index('id="check-results"'):page.index('class="cred-form"')]
+        pos_core = block.index('<td class="src">CORE</td>')
+        pos_missing = block.index("缺失（必需）")
+        pos_oa = block.index('<td class="src">OpenAlex</td>')
+        pos_s2 = block.index('<td class="src">Semantic Scholar</td>')
+        pos_arxiv = block.index('<td class="src">arXiv</td>')
+        self.assertLess(pos_core, pos_missing)
+        self.assertLess(pos_missing, pos_oa)
+        self.assertLess(pos_oa, pos_s2)
+        self.assertLess(pos_s2, pos_arxiv)
+        self.assertIn("暂时无法确认", block)
+        self.assertNotIn(core_val, page)
+        self.assertNotIn(oa_val, page)
+        self.assertNotIn(s2_val, page)
+        self.assertIn("基于已保存的凭据", block)
+
+    def test_check_never_exchanges_openaire_or_touches_token_cache(self):
+
+        rt_val, core_val, rot_val = (
+            "openaire-refresh-store-value", "core-also-present-1", "rotated-cache-value")
+        creds.save({"OPENAIRE_REFRESH_TOKEN": rt_val, "CORE_API_KEY": core_val})
+        cache = creds.STORE_DIR / "openaire_token_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"refresh_token": rot_val}), encoding="utf-8")
+        before = cache.read_bytes()
+        with mock.patch.object(creds, "_live_probe", side_effect=HttpError("x", status=401)) as probe:
+            status, page = self.post_check()
+        self.assertEqual(status, 200)
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(probe.call_args[0][0], "core")
+        self.assertIn("已填写（未在线验证）", page)
+        self.assertNotIn(rt_val, page)
+        self.assertEqual(cache.read_bytes(), before)
+
+    def test_check_rejects_wrong_token_unknown_duplicate_and_multipart_fields(self):
+        boundary = "----CheckCredsBoundary99"
+        mp_body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n{TOKEN}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"action\"\r\n\r\ncheck_credentials\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"import_file\"; filename=\"x.json\"\r\n"
+            "Content-Type: application/json\r\n\r\n{}\r\n"
+            f"--{boundary}--\r\n"
+        ).encode("utf-8")
+        conn_headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        with mock.patch.object(creds, "_live_probe") as probe:
+            self.assertEqual(self.post_check(token="wrong")[0], 403)
+            self.assertEqual(self.post_check({"EVIL_FIELD": "x"})[0], 400)
+            body = self.form(token=TOKEN, action="check_credentials") + "&CORE_API_KEY=a&CORE_API_KEY=b"
+            self.assertEqual(self.request("POST", "/", body)[0], 400)
+            dup_action = self.form(token=TOKEN, action="check_credentials") + "&action=check_credentials"
+            self.assertEqual(self.request("POST", "/", dup_action)[0], 400)
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                conn.request("POST", "/", body=mp_body, headers=conn_headers)
+                self.assertEqual(conn.getresponse().status, 400)
+            finally:
+                conn.close()
+            probe.assert_not_called()
+        self.assertEqual(creds.load(), {})
+        self.assertEqual(self.server.token, TOKEN)
+        self.assertTrue(self.thread.is_alive())
 
 
 if __name__ == "__main__":
