@@ -42,6 +42,10 @@ class StoreCase(unittest.TestCase):
         patcher = mock.patch.multiple(creds, STORE_DIR=root, STORE_PATH=root / "credentials.json")
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Isolate from ambient env credentials (e.g. http_fakes' module-level test email).
+        env = mock.patch.dict(os.environ, {}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
 
 
 class StoreTest(StoreCase):

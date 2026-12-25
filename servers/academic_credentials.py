@@ -129,10 +129,22 @@ def invalidate_openaire_token_cache():
 
 
 def resolve_env(backend):
-    """Env overlay for one backend subprocess, taken from the credential store."""
+    """Env overlay for one backend subprocess, taken from the credential store.
+
+    The shared contact email also travels to every known backend so academic_http's
+    User-Agent, Crossref's polite pool and PubMed's contact/Unpaywall lookups all see
+    the store-saved email rather than only the unpaywall backend's any_of names.
+    """
+    spec = SOURCES.get(backend)
+    if spec is None:
+        return {}
     stored = load()
-    names = (SOURCES.get(backend) or {}).get("any_of", ())
-    return {name: str(stored[name]) for name in names if stored.get(name)}
+    names = spec.get("any_of", ())
+    env = {name: str(stored[name]) for name in names if stored.get(name)}
+    email = stored.get(CONTACT_EMAIL_ENV)
+    if isinstance(email, str) and email.strip():
+        env[CONTACT_EMAIL_ENV] = email.strip()
+    return env
 
 
 def source_info(backend):
@@ -171,6 +183,24 @@ def export_data():
     return result
 
 
+def clean_value(name, raw):
+    """Validate and strip one writable credential value; blank stays blank.
+
+    Rejects control characters (HTTP header injection / breakage) and malformed
+    contact emails without ever echoing the value in the raised message.
+    """
+    if not isinstance(raw, str):
+        raise ValueError("values must be strings")
+    value = raw.strip()
+    if not value:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("control characters are not allowed")
+    if name == CONTACT_EMAIL_ENV and ("@" not in value or any(ch.isspace() for ch in value)):
+        raise ValueError("invalid contact email")
+    return value
+
+
 def apply_import(data):
     """Validate a flat JSON mapping and merge it into the store; return (applied, changed).
 
@@ -185,16 +215,9 @@ def apply_import(data):
         raise ValueError("unsupported field name")
     updates = {}
     for name, raw in data.items():
-        if not isinstance(raw, str):
-            raise ValueError("values must be strings")
-        value = raw.strip()
-        if not value:
-            continue
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
-            raise ValueError("control characters are not allowed")
-        if name == CONTACT_EMAIL_ENV and ("@" not in value or any(ch.isspace() for ch in value)):
-            raise ValueError("invalid contact email")
-        updates[name] = value
+        value = clean_value(name, raw)
+        if value:
+            updates[name] = value
     if not updates:
         raise ValueError("no non-empty credentials to import")
     before = load()
@@ -281,7 +304,7 @@ def decrypt_export(envelope, password):
         inner = json.loads(plain.decode("utf-8"))
     except InvalidTag:
         raise ValueError("wrong password or corrupted export file") from None
-    except (UnicodeDecodeError, ValueError, TypeError) as exc:
+    except (UnicodeDecodeError, ValueError, TypeError):
         raise ValueError("invalid encrypted export payload") from None
     if not isinstance(inner, dict):
         raise ValueError("decrypted payload is not an object")
@@ -445,6 +468,10 @@ def _check_source(info, merged, timeout, prober):
         if isinstance(raw, str) and raw.strip():
             value = raw.strip()
             break
+        env_raw = os.environ.get(name)
+        if isinstance(env_raw, str) and env_raw.strip():
+            value = env_raw.strip()
+            break
     if not value:
         if info["required"]:
             detail = (f"无 key 时仅可用：{', '.join(info['anonymous_tools'])}；其余功能需要该 key。"
@@ -471,13 +498,16 @@ def check_credentials(overrides=None, timeout=12.0, prober=None):
     """Check stored + optional unsaved form values without writing store or token cache.
 
     Network timeouts/429/5xx map to `unverified`, never `invalid`. OpenAIRE refresh tokens
-    are never exchanged online here because exchange rotates the token.
+    are never exchanged online here because exchange rotates the token. Credentials supplied
+    through process environment variables (MCP host env) are honoured like availability() does.
     """
     merged = load()
+    used_overrides = False
     if isinstance(overrides, dict):
         for name, raw in overrides.items():
             if name in writable_names() and isinstance(raw, str) and raw.strip():
                 merged[name] = raw.strip()
+                used_overrides = True
     probe_fn = prober or _live_probe
     infos = [source_info(name) for name in SOURCES]
     needs_probe = []
@@ -512,4 +542,4 @@ def check_credentials(overrides=None, timeout=12.0, prober=None):
     counts = {state: 0 for state in _CHECK_ORDER}
     for row in rows:
         counts[row["state"]] += 1
-    return {"counts": counts, "rows": rows, "used_overrides": bool(overrides)}
+    return {"counts": counts, "rows": rows, "used_overrides": used_overrides}
