@@ -4,7 +4,7 @@
 
 ## 1.1.1（2026-12-25）
 
-自 `1.1.0` 以来的补丁版本：配置页支持中英双语切换（PR #7，提交 `314e33c`，合并提交 `030c990`）与中文表单页多余 `</p>` 闭合标签修复（提交 `cf6c823`）；版本号 `1.1.1` 与本小节在同一发版提交中更新，轻量 tag `v1.1.1` 指向该提交（不改已发布的 `v1.1.0` tag，因 `1.1.0` 的 GitHub tag/Release 已在更早提交发布）。完整发布说明、tag 提交哈希、canonical wheel sha256 与验证记录见 [GitHub Release v1.1.1](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.1.1)。**本小节提交时不含 PyPI 上传**：PyPI 发布需另行授权并由用户在本人终端通过 twine 上传；线上连接器升级与重启亦需另行授权。
+自 `1.1.0` 以来的补丁版本：配置页支持中英双语切换（PR #7，提交 `314e33c`，合并提交 `030c990`）与中文表单页多余 `</p>` 闭合标签修复（提交 `cf6c823`）；版本号 `1.1.1` 与本小节在同一发版提交中更新，轻量 tag `v1.1.1` 指向该提交（不改已发布的 `v1.1.0` tag，因 `1.1.0` 的 GitHub tag/Release 已在更早提交发布）。完整发布说明、tag 提交哈希、canonical wheel sha256 与验证记录见 [GitHub Release v1.1.1](https://github.com/bonesyear/Academic-Research-MCP/releases/tag/v1.1.1)。版本发版提交为 `53514fe`。PyPI `1.1.1` 已于 `2026-12-28` 上传发布，线上 Qoder 连接器亦已于发版后升级并重启至 `1.1.1`（见下方「发布后验证（PyPI）」）。
 
 ### 行为变化与升级须知
 
@@ -23,7 +23,14 @@
 - **L1 离线全量测试（干净 `git archive` 双模式）**：Python `3.12.13`、Windows x64、隔离 `HOME`/`USERPROFILE`、`ACADEMIC_SETUP_PROMPT=0` 并拦截非回环 socket 连接：干净 archive（无 `vendor/`）+ 外部 `mcp==1.30.0` 与加 `vendor/`（vendored `mcp 1.28.0`）均 **716 通过 / 0 失败 / 0 错误 / 0 跳过**（exit 0），含新增 `BilingualPage` 10 项双语测试与 78 项未改动的配置页/弹页既有测试。
 - **HTML 与构建检查**：中英文介绍页、表单页、完成页 6 个变体 `<p>` 标签深度配对检查均为 0 残留/0 多余闭合；本 Release 附件 canonical wheel 由 `git archive` 构建，`scan_wheel` 0 凭据命中、0 非占位邮箱、0 禁入项、必需文件齐全，`twine 7.0.0` `python -m twine check` 为 `PASSED`；非 `dist-info` 文件内容与对应 git blob LF 换行归一化一致（未声称原始 CRLF 字节相等）。
 - **隔离 wheel 安装冒烟（stdio MCP 实测）**：全新 Python `3.12.13` venv 安装 canonical wheel（外部 `mcp 1.30.0`），隔离 `HOME`/`USERPROFILE` 下握手与调用实测 `serverInfo.version="1.1.1"`、`tools/list` 58 个公开工具、`academic_status` 返回 `tool_count=56` / `public_tool_count=58` / `backend_count=13` / `ready_backend_count=13`（`ready` 仅代表后端进程健康，不代表上游 API 连通），隔离 HOME 未生成凭据文件。
-- **范围与未测边界（如实披露）**：未重跑 L2 全量真实上游分组测试（含「零凭据匿名测试组（故意不带 key）」）、L3 严格演练与 L4 宿主采纳；未在 Python 3.10/3.11/3.14 完整套件、macOS/Linux 真机或物理第二台机器上实测。`README_PYPI.md` 本次仅同步版本号标注。线上 Qoder 连接器未在本次发版中升级或重启。
+- **范围与未测边界（如实披露）**：未重跑 L2 全量真实上游分组测试（含「零凭据匿名测试组（故意不带 key）」）、L3 严格演练与 L4 宿主采纳；未在 Python 3.10/3.11/3.14 完整套件、macOS/Linux 真机或物理第二台机器上实测。`README_PYPI.md` 本次仅同步版本号标注。线上 Qoder 连接器未在打 tag 发 Release 当时升级，发版后已另行升级至 `venv-1.1.1`（见下节）。
+
+### 发布后验证（PyPI）
+
+- **PyPI 上传与三方哈希**：`academic-research==1.1.1` 于 `2026-12-28T02:34:36.751088Z`（UTC）由用户在本人终端通过 `twine 7.0.0` 上传至 PyPI，仅 wheel 单文件（`academic_research-1.1.1-py3-none-any.whl`，`167846` 字节，无 sdist）；`1.1.0` 从未上传 PyPI。PyPI 下载 wheel、GitHub Release 资产 `digest` 与本地 canonical wheel 三方 sha256 完全一致（且逐字节相等），sha256 短前缀 `5947ef5e…`（完整哈希见上方 GitHub Release 资产与 Release 正文 `Post-publication verification`；Simple HTML `#sha256=` 与 Simple JSON `hashes.sha256` 一致）；非固定 `pip download` 下载包哈希亦一致。
+- **CDN 收敛与 README 元数据**：未带版本号 JSON、带版本号 JSON、HTML simple、JSON Simple API（带 `?cb=` 防缓存参数）在第 2 次轮询（`+17.66s`）全部收敛到 `1.1.1`（第 1 次 `+1.56s` 时未带版本号 JSON 仍为 `1.0.5.post1`），`pip index versions --no-cache-dir` 最新版为 `1.1.1`。PyPI `info.description` 与发版提交 `53514fe` 的 `README_PYPI.md` LF 换行归一化后完全一致（29,991 字符；未做浏览器视觉渲染核验）。
+- **非固定安装冒烟（PyPI 实装）**：全新 Python `3.12.13` venv 执行不带版本号的 `pip install --no-cache-dir academic-research`，实装 `academic-research 1.1.1` + `mcp 1.30.0`，无 `vendor/`、`config/` 仅 `mcp.servers.template.json`。隔离 `HOME`/`USERPROFILE` 与 `ACADEMIC_SETUP_PROMPT=0` 下 stdio 实测 `serverInfo.version="1.1.1"`、58 个公开工具、`tool_count=56` / `public_tool_count=58` / `backend_count=13` / `ready_backend_count=13`（`ready` 仅代表进程健康），隔离 HOME 生成 0 个文件。
+- **线上连接器与凭据边界**：线上 Qoder 连接器经 `manage_app_mcp` 切换至 `venv-1.1.1`（由上述 canonical wheel 安装，与 PyPI wheel 逐字节相同），重启后 `revision=20`、`ready`，`args`/`cwd`/`timeout` 与 4 个环境变量保留，58 个工具恢复，`academic_status` 13/13 进程与凭据配置均 `ready`；旧 venv 目录保留供回滚。全程真实凭据库与 OpenAIRE 缓存 sha256 未变，未打印凭据内容。本次未重跑 L2/L3/L4 或 macOS/Linux 真机测试。回填后复核 GitHub Release 资产仍为 1 个且 `digest`/`size` 不变，轻量 tag `v1.1.1` 仍指向 `53514fe`。
 
 Compare: https://github.com/bonesyear/Academic-Research-MCP/compare/v1.1.0...v1.1.1
 
